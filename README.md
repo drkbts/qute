@@ -254,17 +254,17 @@ LinearTypeChecker().check(prog)
 
 ---
 
-## 🛡️ Physical Qubit Access Modes (`const` vs `mutable`)
+## 🛡️ Physical Data Type Access Modes (`const` vs `mutable`)
 
-In accordance with quantum mechanics and substructural linear logic, Qute prevents conflicting accesses to the same physical qubit within a single operation step. Every gate defines the **access mode** of its inputs:
+In accordance with quantum mechanics and substructural linear logic, Qute prevents conflicting accesses to the same physical data type within a single operation step. Every gate defines the **access mode** of its inputs:
 
-* `const` (read-only): e.g. the `control` qubit of a CNOT, or the `exponent` of `mod_exp`.
+* `const` (read-only): e.g. the `control` data type of a CNOT, or the `exponent` of `mod_exp`.
 * `mutable` (in-place modified): e.g. the target register of CNOT or addition.
 
-The `LinearTypeChecker` statically analyzes these modes at the **individual physical qubit level**:
+The `LinearTypeChecker` statically analyzes these modes at the **individual physical data type level**:
 
 * Multiple concurrent `const` accesses are allowed in a single operation step.
-* If a physical qubit is accessed as `mutable`, **no other access** (`const` or `mutable`) to that same physical qubit is allowed in the same step.
+* If a physical data type is accessed as `mutable`, **no other access** (`const` or `mutable`) to that same physical data type is allowed in the same step.
 
 This guarantees absolute protection against cloning or write-conflict violations at compile-time:
 
