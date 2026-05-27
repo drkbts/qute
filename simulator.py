@@ -2,7 +2,7 @@
 Multi-qubit state-vector quantum simulator for Qute.
 """
 
-from typing import List, Dict, Union
+from typing import List, Dict, Union, Tuple
 import numpy as np
 from language import (
     Qbool, Qint, ClassicalVariable, Hadamard, XGate, CNOT,
