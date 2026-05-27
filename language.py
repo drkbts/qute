@@ -186,12 +186,55 @@ class XGate(Gate):
         return f"XGate({target_str})"
 
 
+class Negate(XGate):
+    """Negate gate (alias of XGate/Pauli-X)."""
+    def __repr__(self) -> str:
+        target_str = self.target.name if isinstance(self.target, Qint) else str(self.target)
+        if self.mask is not None:
+            return f"Negate({target_str}, mask={bin(self.mask)})"
+        return f"Negate({target_str})"
+
+
+class Ifq(ASTNode):
+    """
+    Quantum IF-THEN-ELSE statement (ifq).
+    Executes 'then_body' conditionally when the control is |1>,
+    and optional 'else_body' when the control is |0>.
+    """
+    def __init__(self, cond: QubitReference, then_body: List[ASTNode], else_body: Optional[List[ASTNode]] = None):
+        if not isinstance(cond, QubitReference):
+            raise TypeError(f"ifq condition must be a QubitReference, got {type(cond)}.")
+        if not isinstance(then_body, list):
+            raise TypeError(f"ifq then_body must be a list of ASTNode operations.")
+        if else_body is not None and not isinstance(else_body, list):
+            raise TypeError(f"ifq else_body must be a list of ASTNode operations.")
+
+        self.cond = cond
+        self.then_body = then_body
+        self.else_body = else_body or []
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        return [((self.cond.name, self.cond.bit_idx), "const")]
+
+    def __repr__(self) -> str:
+        then_str = ", ".join(map(repr, self.then_body))
+        if self.else_body:
+            else_str = ", ".join(map(repr, self.else_body))
+            return f"ifq({self.cond}, then_body=[{then_str}], else_body=[{else_str}])"
+        return f"ifq({self.cond}, [{then_str}])"
+
+
+def ifq(cond: QubitReference, then_body: List[ASTNode], else_body: Optional[List[ASTNode]] = None) -> Ifq:
+    """Helper alias function to construct Ifq AST nodes."""
+    return Ifq(cond, then_body, else_body)
+
+
 class CNOT(Gate):
     """
     Controlled-NOT Gate (Entanglement).
-    
+
     This gate acts on a control qubit and a target qubit.
-    If the control qubit is in state |1>, it performs a NOT operation on the 
+    If the control qubit is in state |1>, it performs a NOT operation on the
     target qubit, which swaps the standard basis states:
       e_0 = |0>  <--->  e_1 = |1>
     """

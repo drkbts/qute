@@ -10,7 +10,7 @@ Equipped with a compile-time static substructural **Linear Type Checker**, an **
 
 Qute's syntax, type system, and compiler passes are heavily inspired by cutting-edge developments in quantum programming languages and classical substructural type systems:
 
-* **🇨🇭 Silq (ETH Zürich)**: The crown jewel of Qute's safety guarantees—the declarative **`Uncompute`** blocks and **`const` vs `mutable` physical qubit access modes**—is inspired directly by **Silq**. Silq pioneered the idea of hiding physical qubit layout, supporting automatic uncomputation of temporary registers to prevent decoherence, and recycling variables to simplify the developer experience.
+* **🇨🇭 Silq (ETH Zürich)**: The crown jewel of Qute's safety guarantees—the declarative **`Uncompute`** blocks and **`const` vs `mutable` physical data type access modes**—is inspired directly by **Silq**. Silq pioneered the idea of hiding physical qubit layout, supporting automatic uncomputation of temporary registers to prevent decoherence, and recycling variables to simplify the developer experience.
 * **⚛️ Q# (Microsoft)**: Qute's emphasis on a **no-qubit philosophy**, treating quantum variables (`Qbool`, `Qint`) as first-class high-level registers, and isolating physical wires from logical operations draws inspiration from the high-level, register-oriented style of **Q#**.
 * **🦀 Rust & Classical Linear Logic**: Qute's strict compile-time **substructural linear type-checker** (which catches use-after-free, use-after-measure, and liveness leaks) is rooted in **substructural logic** and **linear type systems**, similar to the borrow checker in **Rust**.
 
@@ -161,10 +161,10 @@ bell_program = Program([
     b := Qbool(),
     c1 := Cbool(),
     c2 := Cbool(),
-    
+
     Hadamard(a),                 # Put qubit 'a' into superposition
     CNOT(control=a, target=b),   # Entangle qubit 'b' with 'a'
-    
+
     Measure(a, c1),              # Measure both qubits into classical booleans
     Measure(b, c2)
 ])
@@ -188,7 +188,7 @@ Here is a complete program that simulates period-finding to factor $N = 15$ with
 
 ```python
 from compiler import (
-    Program, QInt, Cint, Hadamard, XGate, 
+    Program, QInt, Cint, Hadamard, XGate,
     QFTInverse, Measure, LinearTypeChecker, QuantumSimulator
 )
 
@@ -198,12 +198,12 @@ shor_program = Program([
     y := QInt[4](), # 4-qubit target register (15 < 16)
     res_x := Cint(),
     res_y := Cint(),
-    
+
     Hadamard(x),                              # Superpose exponent register
     XGate(y, mask=0b0001),                    # Initialize target register y to state |1> using mask
     y.mod_exp(base=7, exponent=x, modulus=15), # Perform modular exponentiation in superposition!
     QFTInverse(x),                            # Find phase frequencies using Inverse QFT
-    
+
     Measure(x, res_x),
     Measure(y, res_y)
 ])
@@ -238,19 +238,71 @@ from compiler import Program, Qbool, Cbool, Hadamard, CNOT, Uncompute, Measure, 
 prog = Program([
     y := Qbool(),
     res_y := Cbool(),
-    
+
     Uncompute([
         t := Qbool(),     # Local temporary qbool
         Hadamard(t),      # Superpose temporary qbool
         CNOT(t, y)        # Pure logical Qbools, no indices!
         # The compiler AUTOMATICALLY uncomputes t by appending [Hadamard(t)] in reverse order!
     ]),
-    
+
     Measure(y, res_y)     # Statically type-checks perfectly without needing to measure 't'!
 ])
 
 LinearTypeChecker().check(prog)
 ```
+
+---
+
+## 🎛️ Quantum Conditional Control (`ifq`)
+
+Qute introduces a first-class **quantum conditional block** (`ifq` / `ifq-else`) with full support for optional `else` branches and arbitrary nesting. By mapping conditional execution directly to quantum orthogonal sub-spaces, Qute allows conditional statements to execute while seamlessly maintaining superpositions and entanglement.
+
+```python
+from compiler import Program, Qbool, Cbool, Hadamard, XGate, ifq, Measure, LinearTypeChecker
+
+prog = Program([
+    ctrl := Qbool(),
+    tgt := Qbool(),
+    res_ctrl := Cbool(),
+    res_tgt := Cbool(),
+
+    Hadamard(ctrl),
+
+    # Conditional execution: executes then_body on |1> state, else_body on |0> state!
+    ifq(ctrl,
+        then_body=[
+            XGate(tgt)
+        ],
+        else_body=[
+            Hadamard(tgt)
+        ]
+    ),
+
+    Measure(ctrl, res_ctrl),
+    Measure(tgt, res_tgt)
+])
+
+LinearTypeChecker().check(prog)
+```
+
+### 🔍 Code Block Capabilities: What is Allowed and Forbidden?
+
+To ensure physical correctness (conforming to the unitary evolution of quantum states and preventing implicit measurement or scope mismatches), Qute defines strict compile-time boundaries on what can occur inside an `ifq` block:
+
+#### 1. ✅ Fully Supported (Any Unitary Block)
+Any operation that is physically **unitary** is completely allowed, including:
+* **All Quantum Gates**: `Hadamard(x)`, `XGate(y)`, `Negate(y)`, or nested `ifq` blocks (yielding multi-controlled structures).
+* **Inplace Quantum Arithmetic**: `x + 3` or `x - 1` (yielding controlled modular register addition).
+* **Quantum Transforms**: `QFT(x)` or `QFTInverse(y)` (yielding controlled-QFT).
+* **Modular Exponentiation**: `y.mod_exp(base, exponent, modulus)` (yielding controlled modular exponentiation).
+* **Declarative Uncomputation Blocks**: Entire `Uncompute([...])` blocks are **fully allowed**. Since `Uncompute` guarantees that all local temporary variables are safely returned to state $|0\rangle$ and recycled by the end of the block, the net operation is entirely unitary and safe to run under a quantum control!
+
+#### 2. ❌ Statically Forbidden (Physical Violations)
+The `LinearTypeChecker` will statically reject the following operations inside `ifq` or `ifq-else` branches:
+* **Measurements (`Measure`)**: Conditional measurement under a quantum control implicitly collapses the control qubit, causing decoherence.
+* **Classical Variable Declarations (`Cbool`, `Cint`)**: Classical registers cannot exist in a quantum superposition.
+* **Free Quantum Declarations outside of `Uncompute`**: You cannot conditionally allocate a quantum register whose lifetime/existence is entangled with a control qubit unless it is fully recycled and uncomputed inside an `Uncompute` block.
 
 ---
 

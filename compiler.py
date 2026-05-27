@@ -1,5 +1,5 @@
 """
-Qute: A high-level, typed Quantum Programming Language (QPL) compiler, 
+Qute: A high-level, typed Quantum Programming Language (QPL) compiler,
 linear type-checker, AST optimizer, and state-vector simulator.
 
 This file acts as a facade re-exporting modules from:
@@ -15,7 +15,7 @@ import numpy as np
 from language import (
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
     Cbool, Cint, QInt, Gate, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
-    QFT, QFTInverse, QModExp, Uncompute
+    QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate
 )
 
 # Re-export compiler passes
@@ -36,7 +36,7 @@ if __name__ == "__main__":
     print("=" * 70)
     print("DEMO 1: Object-Oriented Qbool Entanglement (Bell State)")
     print("=" * 70)
-    
+
     # Build program using inline variable declarations (using Python's walrus operator :=)
     bell_program = Program([
         a := Qbool(),
@@ -48,20 +48,20 @@ if __name__ == "__main__":
         Measure(a, c1),
         Measure(b, c2)
     ])
-    
+
     print(bell_program)
     print("-" * 70)
     LinearTypeChecker().check(bell_program)
-    
+
     sim = QuantumSimulator()
     results = sim.run(bell_program)
     print(f"Simulation outcome: {results}")
     print("Verification: c1 and c2 are ALWAYS identical (both True or both False).")
-    
+
     print("\n" + "=" * 70)
     print("DEMO 2: High-Level QInt[3] Arithmetic in Superposition (with Mask)")
     print("=" * 70)
-    
+
     arithmetic_program = Program([
         x := QInt[3](),
         res := Cint(),
@@ -69,12 +69,12 @@ if __name__ == "__main__":
         x + 3,                   # Elegant infix addition syntax!
         Measure(x, res)
     ])
-    
+
     print("Program:")
     print(arithmetic_program)
     print("-" * 70)
     LinearTypeChecker().check(arithmetic_program)
-    
+
     # Run the simulation 200 times to observe the superposition state distribution
     print("\nSimulating 200 runs of the quantum addition circuit...")
     counts: Dict[int, int] = {}
@@ -82,29 +82,29 @@ if __name__ == "__main__":
         run_sim = QuantumSimulator()
         res = run_sim.run(arithmetic_program)["res"]
         counts[res] = counts.get(res, 0) + 1
-        
+
     print("\nMeasured Classical Outcomes Distribution:")
     for val in sorted(counts.keys()):
         percentage = (counts[val] / 200) * 100
         print(f"  Result = {val}: {counts[val]} times ({percentage:.1f}%)")
     print("\nVerification: Outcomes are strictly within {3, 4, 5, 6} (25% probability each)!")
-    
+
     print("\n" + "=" * 70)
     print("DEMO 2B: High-Level Register Walsh-Hadamard Superposition")
     print("=" * 70)
-    
+
     wh_program = Program([
         y := QInt[3](),
         res_y := Cint(),
         Hadamard(y), # Whole-register Walsh-Hadamard superposition!
         Measure(y, res_y)
     ])
-    
+
     print("Program:")
     print(wh_program)
     print("-" * 70)
     LinearTypeChecker().check(wh_program)
-    
+
     # Run the simulation 200 times
     print("\nSimulating 200 runs of the Walsh-Hadamard transform...")
     counts_y: Dict[int, int] = {}
@@ -112,17 +112,17 @@ if __name__ == "__main__":
         run_sim = QuantumSimulator()
         res = run_sim.run(wh_program)["res_y"]
         counts_y[res] = counts_y.get(res, 0) + 1
-        
+
     print("\nMeasured Classical Outcomes Distribution:")
     for val in sorted(counts_y.keys()):
         percentage = (counts_y[val] / 200) * 100
         print(f"  Result = {val}: {counts_y[val]} times ({percentage:.1f}%)")
     print("\nVerification: Outcomes are evenly distributed across all states 0 to 7!")
-    
+
     print("\n" + "=" * 70)
     print("DEMO 3: Gate Optimizer Pass with Object References and Masks")
     print("=" * 70)
-    
+
     redundant_program = Program([
         x_opt := QInt[3](),
         c_opt := Cint(),
@@ -133,27 +133,27 @@ if __name__ == "__main__":
         XGate(x_opt),                 # Cancels out (whole register cancellation)
         Measure(x_opt, c_opt)
     ])
-    
+
     print("Original program:")
     print(redundant_program)
     print("-" * 70)
-    
+
     optimized = GateOptimizer.optimize(redundant_program)
     print("\nOptimized program:")
     print(optimized)
     LinearTypeChecker().check(optimized)
-    
+
     print("\n" + "=" * 70)
     print("DEMO 4: Robust Compile-Time and Static Safety Errors")
     print("=" * 70)
-    
+
     # 1. Native Python Static Bounds Check (Throws IndexError instantly upon instantiation!)
     try:
         print("Checking Case #1: Instantiating index out of bounds x_opt[3]...")
         out_of_bounds_ref = x_opt[3]  # Size is 3, valid are 0, 1, 2
     except IndexError as e:
         print(f"❌ Caught expected static IndexError: {e}")
- 
+
     # 2. Performing high-level quantum arithmetic on a qbool
     try:
         print("\nChecking Case #2: QIntAdd with a Qbool variable...")
@@ -165,7 +165,7 @@ if __name__ == "__main__":
         ])
     except TypeError as e:
         print(f"❌ Caught expected Python TypeError: {e}")
- 
+
     # 3. Use-After-Free (Accessing a variable after measurement)
     invalid_3 = Program([
         b_uaf := Qbool(),
@@ -178,7 +178,7 @@ if __name__ == "__main__":
         LinearTypeChecker().check(invalid_3)
     except LinearTypeError as e:
         print(f"❌ Caught expected compile-time error: {e}")
-            
+
     # 4. Out of bounds mask check
     try:
         print("\nChecking Case #4: Mask out of bounds via LinearTypeChecker...")
@@ -197,7 +197,7 @@ if __name__ == "__main__":
     print("\n" + "=" * 70)
     print("DEMO 5: Shor's Period-Finding Algorithm (Quantum Phase Estimation)")
     print("=" * 70)
-    
+
     # We factor N = 15, using coprime base a = 7
     # Period r of 7^x mod 15 is 4 (since 7^0=1, 7^1=7, 7^2=4, 7^3=13, 7^4=1)
     shor_program = Program([
@@ -205,7 +205,7 @@ if __name__ == "__main__":
         y := QInt[4](), # Target register (size 4 since 15 < 16)
         res_x := Cint(),
         res_y := Cint(),
-        
+
         Hadamard(x), # Superimpose x (Walsh-Hadamard)
         XGate(y, mask=0b0001), # Initialize y to state |1> using mask
         y.mod_exp(base=7, exponent=x, modulus=15),
@@ -213,12 +213,12 @@ if __name__ == "__main__":
         Measure(x, res_x),
         Measure(y, res_y)
     ])
-    
+
     print("Shor's Program:")
     print(shor_program)
     print("-" * 70)
     LinearTypeChecker().check(shor_program)
-    
+
     print("\nSimulating Shor's period-finding circuit 10 times...")
     for i in range(1, 11):
         sim = QuantumSimulator()

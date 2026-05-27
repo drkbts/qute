@@ -1,12 +1,11 @@
 """
 Compiler analysis and optimization passes for Qute.
 """
-
 from typing import List, Dict, Union
 from language import (
-    ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable, 
+    ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
     Cbool, Cint, Gate, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
-    QFT, QFTInverse, QModExp, Uncompute
+    QFT, QFTInverse, QModExp, Uncompute, Ifq, Negate
 )
 
 class LinearTypeError(Exception):
@@ -40,6 +39,12 @@ def get_inverse(node: ASTNode) -> ASTNode:
         # The net effect of a self-uncomputing block is a unitary identity (U^† U = I).
         # Therefore, its inverse is mathematically itself.
         return Uncompute(node.body)
+    elif isinstance(node, Ifq):
+        return Ifq(
+            node.cond,
+            [get_inverse(n) for n in reversed(node.then_body)],
+            [get_inverse(n) for n in reversed(node.else_body)]
+        )
     elif isinstance(node, Measure):
         raise LinearTypeError("Uncomputation error: Measurement is non-unitary and cannot be uncomputed.")
     else:
@@ -59,6 +64,7 @@ class LinearTypeChecker:
         self.consumed_vars: Dict[str, Union[str, int]] = {}
         # Track active classical variables
         self.classical_vars: Dict[str, str] = {}
+        self.active_controls: List[QubitReference] = []
 
     def check(self, program: Program) -> None:
         for node in program.body:
@@ -78,19 +84,22 @@ class LinearTypeChecker:
         # 1. Statically check const vs mutable access mode conflicts (Item 2)
         if hasattr(node, "get_access_modes"):
             modes = node.get_access_modes()
+            # Add all outer active controls in 'const' mode to detect conflicts!
+            for ctrl in self.active_controls:
+                modes.append(((ctrl.name, ctrl.bit_idx), "const"))
             qubit_accesses = {}
             for qubit, mode in modes:
                 if qubit not in qubit_accesses:
                     qubit_accesses[qubit] = []
                 qubit_accesses[qubit].append(mode)
-                
+
             for qubit, access_list in qubit_accesses.items():
                 if len(access_list) > 1:
                     if "mutable" in access_list:
                         name, bit_idx = qubit
                         bit_str = f"[{bit_idx}]" if bit_idx is not None else ""
                         raise LinearTypeError(
-                            f"Linear safety violation: Physical qubit '{name}{bit_str}' accessed multiple times "
+                            f"Linear safety violation: Physical data type '{name}{bit_str}' accessed multiple times "
                             f"in a single gate step with conflicting modes: {access_list}."
                         )
 
@@ -113,7 +122,7 @@ class LinearTypeChecker:
         elif isinstance(node, Hadamard) or isinstance(node, XGate):
             self._assert_active(node.target.name)
             v_type = self.active_vars[node.target.name]
-            
+
             # Verify type matching
             if v_type == "qbool":
                 if isinstance(node.target, QintBitRef):
@@ -145,7 +154,7 @@ class LinearTypeChecker:
         elif isinstance(node, CNOT):
             self._assert_active(node.control.name)
             self._assert_active(node.target.name)
-            
+
             c_type = self.active_vars[node.control.name]
             t_type = self.active_vars[node.target.name]
 
@@ -214,19 +223,19 @@ class LinearTypeChecker:
             for b_node in node.body:
                 if isinstance(b_node, (Qbool, Qint)):
                     local_decls.add(b_node.name)
-                    
+
             # 2. Recursively check the forward body operations
             for b_node in node.body:
                 self._check_node(b_node)
-                
+
             # 3. Verify all state-changing operations are mathematically invertible
             state_nodes = [
-                n for n in node.body 
+                n for n in node.body
                 if not isinstance(n, (Qbool, Qint, ClassicalVariable))
             ]
             for n in state_nodes:
                 get_inverse(n)
-                
+
             # 4. Safe deallocation/recycling of safe local variables:
             # Since they are mathematically guaranteed to have returned to |0>,
             # we remove them from active_vars so they don't trigger liveness exceptions.
@@ -235,20 +244,51 @@ class LinearTypeChecker:
                     self.active_vars.pop(decl_name)
                     self.consumed_vars[decl_name] = "uncomputed"
 
+        elif isinstance(node, Ifq):
+            self._assert_active(node.cond.name)
+
+            # Validate body block contents recursively (no measurements, no classical, no free allocations)
+            def validate_ifq_body(nodes, inside_uncompute=False):
+                for sub_node in nodes:
+                    if isinstance(sub_node, Measure):
+                        raise LinearTypeError("Physical safety violation: Measurement is not allowed inside a quantum conditional block.")
+                    if isinstance(sub_node, ClassicalVariable):
+                        raise LinearTypeError("Physical safety violation: Classical variables cannot be declared inside a quantum conditional block.")
+                    if isinstance(sub_node, (Qbool, Qint)) and not inside_uncompute:
+                        raise LinearTypeError("Physical safety violation: Quantum variable allocation is only allowed inside an Uncompute block within a quantum conditional.")
+                    if isinstance(sub_node, Uncompute):
+                        validate_ifq_body(sub_node.body, inside_uncompute=True)
+                    if isinstance(sub_node, Ifq):
+                        validate_ifq_body(sub_node.then_body, inside_uncompute)
+                        validate_ifq_body(sub_node.else_body, inside_uncompute)
+
+            validate_ifq_body(node.then_body)
+            validate_ifq_body(node.else_body)
+
+            # Check both bodies with the condition active as a const control
+            self.active_controls.append(node.cond)
+            try:
+                for b_node in node.then_body:
+                    self._check_node(b_node)
+                for b_node in node.else_body:
+                    self._check_node(b_node)
+            finally:
+                self.active_controls.pop()
+
         elif isinstance(node, Measure):
             self._assert_active(node.target.name)
             v_type = self.active_vars[node.target.name]
-            
+
             # Scope and type matching checks
             if node.dest_var.name not in self.classical_vars:
                 raise LinearTypeError(f"Scope error: Classical variable '{node.dest_var.name}' must be declared before measuring into it.")
-            
+
             c_type = self.classical_vars[node.dest_var.name]
             if v_type == "qbool" and c_type != "cbool":
                 raise LinearTypeError(f"Type mismatch: Cannot measure qbool '{node.target.name}' into classical {c_type} '{node.dest_var.name}'.")
             if isinstance(v_type, int) and c_type != "cint":
                 raise LinearTypeError(f"Type mismatch: Cannot measure qint '{node.target.name}' into classical {c_type} '{node.dest_var.name}'.")
-            
+
             self.active_vars.pop(node.target.name)
             self.consumed_vars[node.target.name] = v_type
 
