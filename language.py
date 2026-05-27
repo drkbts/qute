@@ -1,0 +1,319 @@
+"""
+Language and AST node definitions for Qute.
+"""
+
+import inspect
+import re
+from typing import List, Union, Tuple, Optional, Dict
+
+def derive_name() -> str:
+    """Derives variable name from assignment source frame (inspect) when name is not specified."""
+    frame = inspect.currentframe().f_back
+    while frame:
+        info = inspect.getframeinfo(frame)
+        # Avoid matching lines within this helper or class __init__ functions
+        if info.filename.endswith("language.py") or info.function in ["__init__", "__call__", "derive_name"]:
+            frame = frame.f_back
+            continue
+
+        context = info.code_context
+        if context:
+            line = context[0].strip()
+            # Match assignments like a = ... or a := ...
+            match = re.search(r'\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(:=|=)', line)
+            if match:
+                return match.group(1)
+        frame = frame.f_back
+    return "unknown"
+
+
+class ASTNode:
+    """Base class for all AST nodes."""
+    pass
+
+
+class QubitReference:
+    """Represents a reference to a single physical qubit (e.g. 'a' or 'x[0]')."""
+    def __init__(self, name: str, bit_idx: int = None):
+        self.name = name
+        self.bit_idx = bit_idx
+
+    def __str__(self) -> str:
+        if self.bit_idx is None:
+            return self.name
+        return f"{self.name}[{self.bit_idx}]"
+
+    def __repr__(self) -> str:
+        return self.__str__()
+
+
+class Qbool(ASTNode, QubitReference):
+    """
+    A quantum boolean variable.
+    Acts as BOTH the declaration node in a Program and a first-class qubit reference.
+    """
+    def __init__(self, name: str = None):
+        ASTNode.__init__(self)
+        QubitReference.__init__(self, name or derive_name(), bit_idx=None)
+
+    def __repr__(self) -> str:
+        return f"Qbool('{self.name}')"
+
+
+class QintBitRef(QubitReference):
+    """Represents a reference to a specific bit index inside a qint."""
+    def __init__(self, parent_name: str, bit_idx: int):
+        super().__init__(parent_name, bit_idx)
+
+
+class Qint(ASTNode):
+    """
+    A quantum integer variable.
+    Acts as the declaration node and a multi-qubit register container.
+    """
+    def __init__(self, name: str = None, size: int = 1):
+        self.name = name or derive_name()
+        if size <= 0:
+            raise ValueError("qint size must be greater than 0.")
+        self.size = size
+
+    def __getitem__(self, idx: int) -> QintBitRef:
+        """Enables standard indexing: x[0] -> QintBitRef (with static Python bounds check!)."""
+        if not (0 <= idx < self.size):
+            raise IndexError(
+                f"Static bounds violation: Index {idx} is out of bounds for "
+                f"qint<{self.size}> '{self.name}'."
+            )
+        return QintBitRef(self.name, idx)
+
+    def __repr__(self) -> str:
+        return f"Qint('{self.name}', size={self.size})"
+
+    def __add__(self, value: int) -> 'QIntAdd':
+        """Enables standard addition syntax: x + 3 -> QIntAdd(x, 3) AST node."""
+        if not isinstance(value, int):
+            return NotImplemented
+        return QIntAdd(self, value)
+
+    def mod_exp(self, base: int, exponent: 'Qint', modulus: int) -> 'QModExp':
+        """Enables high-level modular exponentiation: y.mod_exp(base=7, exponent=x, modulus=15)."""
+        return QModExp(self, exponent, base, modulus)
+
+
+class ClassicalVariable(ASTNode):
+    """Base class for all classical variables (e.g. Cbool, Cint)."""
+    def __init__(self, name: str = None):
+        self.name = name or derive_name()
+
+    def __repr__(self) -> str:
+        return f"{self.__class__.__name__}('{self.name}')"
+
+
+class Cbool(ClassicalVariable):
+    """A classical boolean variable."""
+    pass
+
+
+class Cint(ClassicalVariable):
+    """A classical integer variable."""
+    pass
+
+
+class QIntAllocationHelper:
+    def __init__(self, size: int):
+        self.size = size
+
+    def __call__(self, name: str = None) -> Qint:
+        return Qint(name=name, size=self.size)
+
+
+class QInt:
+    """Enables generic template-style allocation syntax: QInt[3]('x') -> Qint('x', size=3)."""
+    def __class_getitem__(cls, size: int):
+        if size <= 0:
+            raise ValueError("Qubit register size must be greater than 0.")
+        return QIntAllocationHelper(size)
+
+
+# =====================================================================
+# Refactored AST Gate Nodes
+# =====================================================================
+
+class Gate(ASTNode):
+    """Base class for all quantum gates."""
+    pass
+
+
+class Hadamard(Gate):
+    """Hadamard Gate (Superposition)."""
+    def __init__(self, target: Union[QubitReference, Qint], mask: int = None):
+        if not isinstance(target, (QubitReference, Qint)):
+            raise TypeError(f"Hadamard target must be a QubitReference or Qint, got {type(target)}.")
+        self.target = target
+        self.mask = mask
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        if isinstance(self.target, QubitReference):
+            return [((self.target.name, self.target.bit_idx), "mutable")]
+        else:
+            return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        target_str = self.target.name if isinstance(self.target, Qint) else str(self.target)
+        if self.mask is not None:
+            return f"Hadamard({target_str}, mask={bin(self.mask)})"
+        return f"Hadamard({target_str})"
+
+
+class XGate(Gate):
+    """Pauli-X Gate (Quantum NOT)."""
+    def __init__(self, target: Union[QubitReference, Qint], mask: int = None):
+        if not isinstance(target, (QubitReference, Qint)):
+            raise TypeError(f"XGate target must be a QubitReference or Qint, got {type(target)}.")
+        self.target = target
+        self.mask = mask
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        if isinstance(self.target, QubitReference):
+            return [((self.target.name, self.target.bit_idx), "mutable")]
+        else:
+            return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        target_str = self.target.name if isinstance(self.target, Qint) else str(self.target)
+        if self.mask is not None:
+            return f"XGate({target_str}, mask={bin(self.mask)})"
+        return f"XGate({target_str})"
+
+
+class CNOT(Gate):
+    """
+    Controlled-NOT Gate (Entanglement).
+    
+    This gate acts on a control qubit and a target qubit.
+    If the control qubit is in state |1>, it performs a NOT operation on the 
+    target qubit, which swaps the standard basis states:
+      e_0 = |0>  <--->  e_1 = |1>
+    """
+    def __init__(self, control: QubitReference, target: QubitReference):
+        if not isinstance(control, QubitReference):
+            raise TypeError(f"CNOT control must be a QubitReference, got {type(control)}.")
+        if not isinstance(target, QubitReference):
+            raise TypeError(f"CNOT target must be a QubitReference, got {type(target)}.")
+        self.control = control
+        self.target = target
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        return [((self.control.name, self.control.bit_idx), "const"),
+                ((self.target.name, self.target.bit_idx), "mutable")]
+
+    def __repr__(self) -> str:
+        return f"CNOT(ctrl={self.control}, tgt={self.target})"
+
+
+class QIntAdd(ASTNode):
+    """High-level in-place modular arithmetic: |x> -> |(x + value) mod 2^size>."""
+    def __init__(self, target: Qint, value: int):
+        if not isinstance(target, Qint):
+            raise TypeError(f"QIntAdd target must be a Qint register, got {type(target)}.")
+        self.target = target
+        self.value = value
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        return f"{self.target.name} += {self.value}"
+
+
+class Measure(ASTNode):
+    """Destructively measures a quantum variable, collapsing its state."""
+    def __init__(self, target: Union[Qbool, Qint], dest_var: ClassicalVariable):
+        if not isinstance(target, (Qbool, Qint)):
+            raise TypeError(f"Measure target must be a Qbool or Qint, got {type(target)}.")
+        if not isinstance(dest_var, ClassicalVariable):
+            raise TypeError(f"Measure destination must be a ClassicalVariable, got {type(dest_var)}.")
+        self.target = target
+        self.dest_var = dest_var
+
+    def __repr__(self) -> str:
+        return f"Measure({self.target.name} -> {self.dest_var.name})"
+
+
+class QFT(Gate):
+    """Quantum Fourier Transform (QFT) applied to a full register."""
+    def __init__(self, target: Qint):
+        if not isinstance(target, Qint):
+            raise TypeError(f"QFT target must be a Qint register, got {type(target)}.")
+        self.target = target
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        return f"QFT({self.target.name})"
+
+
+class QFTInverse(Gate):
+    """Inverse Quantum Fourier Transform (QFTInverse) applied to a full register."""
+    def __init__(self, target: Qint):
+        if not isinstance(target, Qint):
+            raise TypeError(f"QFTInverse target must be a Qint register, got {type(target)}.")
+        self.target = target
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        return f"QFTInverse({self.target.name})"
+
+
+class QModExp(ASTNode):
+    """Quantum Modular Exponentiation: |x>|y> -> |x>|(y * base^x) mod modulus>."""
+    def __init__(self, target: Qint, exponent: Qint, base: int, modulus: int):
+        if not isinstance(target, Qint):
+            raise TypeError(f"QModExp target must be a Qint register, got {type(target)}.")
+        if not isinstance(exponent, Qint):
+            raise TypeError(f"QModExp exponent must be a Qint register, got {type(exponent)}.")
+        if not isinstance(base, int) or base <= 0:
+            raise ValueError("QModExp base must be a positive integer.")
+        if not isinstance(modulus, int) or modulus <= 0:
+            raise ValueError("QModExp modulus must be a positive integer.")
+        self.target = target
+        self.exponent = exponent
+        self.base = base
+        self.modulus = modulus
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        modes = []
+        for i in range(self.exponent.size):
+            modes.append(((self.exponent.name, i), "const"))
+        for i in range(self.target.size):
+            modes.append(((self.target.name, i), "mutable"))
+        return modes
+
+    def __repr__(self) -> str:
+        return f"{self.target.name}.mod_exp(base={self.base}, exponent={self.exponent.name}, modulus={self.modulus})"
+
+
+class Uncompute(ASTNode):
+    """
+    Silq-style automatic uncomputation block.
+    Encapsulates a sequence of operations, executing them and then
+    automatically appending their mathematical inverses in reverse order.
+    Allows temporary variables declared inside to be safely deallocated/recycled.
+    """
+    def __init__(self, body: List[ASTNode]):
+        self.body = body
+
+    def __repr__(self) -> str:
+        return "Uncompute([\n  " + ",\n  ".join(map(repr, self.body)) + "\n])"
+
+
+class Program(ASTNode):
+    """A full sequence of declarations, arithmetic operations, gates, and measurements."""
+    def __init__(self, body: List[ASTNode]):
+        self.body = body
+
+    def __repr__(self) -> str:
+        return "Program([\n  " + ",\n  ".join(map(repr, self.body)) + "\n])"
