@@ -153,7 +153,7 @@ python3 test_compiler.py
 Here is a complete program that entangles two quantum registers and measures their outcomes into classical registers:
 
 ```python
-from compiler import Program, Qbool, QInt, Cbool, Hadamard, CNOT, Measure, LinearTypeChecker, QuantumSimulator
+from compiler import Program, Qbool, Cbool, Hadamard, XGate, ifq, Measure, LinearTypeChecker, QuantumSimulator
 
 # Define and execute the entangled circuit
 bell_program = Program([
@@ -162,10 +162,14 @@ bell_program = Program([
     c1 := Cbool(),
     c2 := Cbool(),
 
-    Hadamard(a),                 # Put qubit 'a' into superposition
-    CNOT(control=a, target=b),   # Entangle qubit 'b' with 'a'
+    Hadamard(a),                 # Put data type 'a' into superposition
+    
+    # Entangle data type 'b' with 'a' using a quantum conditional block
+    ifq(a, then_body=[
+        XGate(b)
+    ]),
 
-    Measure(a, c1),              # Measure both qubits into classical booleans
+    Measure(a, c1),              # Measure both data types into classical booleans
     Measure(b, c2)
 ])
 

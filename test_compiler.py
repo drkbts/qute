@@ -148,7 +148,9 @@ class TestQute(unittest.TestCase):
             c1,
             c2,
             Hadamard(a),
-            CNOT(a, b),
+            ifq(a, then_body=[
+                XGate(b)
+            ]),
             Measure(a, c1),
             Measure(b, c2)
         ])

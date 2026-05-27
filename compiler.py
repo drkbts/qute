@@ -44,7 +44,9 @@ if __name__ == "__main__":
         c1 := Cbool(),
         c2 := Cbool(),
         Hadamard(a),
-        CNOT(control=a, target=b),
+        ifq(a, then_body=[
+            XGate(b)
+        ]),
         Measure(a, c1),
         Measure(b, c2)
     ])
