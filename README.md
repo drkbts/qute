@@ -295,7 +295,9 @@ LinearTypeChecker().check(prog)
 To ensure physical correctness (conforming to the unitary evolution of quantum states and preventing implicit measurement or scope mismatches), Qute defines strict compile-time boundaries on what can occur inside an `ifq` block:
 
 #### 1. ✅ Fully Supported (Any Unitary Block)
+
 Any operation that is physically **unitary** is completely allowed, including:
+
 * **All Quantum Gates**: `Hadamard(x)`, `XGate(y)`, `Negate(y)`, or nested `ifq` blocks (yielding multi-controlled structures).
 * **Inplace Quantum Arithmetic**: `x + 3` or `x - 1` (yielding controlled modular register addition).
 * **Quantum Transforms**: `QFT(x)` or `QFTInverse(y)` (yielding controlled-QFT).
@@ -303,7 +305,9 @@ Any operation that is physically **unitary** is completely allowed, including:
 * **Declarative Uncomputation Blocks**: Entire `Uncompute([...])` blocks are **fully allowed**. Since `Uncompute` guarantees that all local temporary variables are safely returned to state $|0\rangle$ and recycled by the end of the block, the net operation is entirely unitary and safe to run under a quantum control!
 
 #### 2. ❌ Statically Forbidden (Physical Violations)
+
 The `LinearTypeChecker` will statically reject the following operations inside `ifq` or `ifq-else` branches:
+
 * **Measurements (`Measure`)**: Conditional measurement under a quantum control implicitly collapses the control qubit, causing decoherence.
 * **Classical Variable Declarations (`Cbool`, `Cint`)**: Classical registers cannot exist in a quantum superposition.
 * **Free Quantum Declarations outside of `Uncompute`**: You cannot conditionally allocate a quantum register whose lifetime/existence is entangled with a control qubit unless it is fully recycled and uncomputed inside an `Uncompute` block.
