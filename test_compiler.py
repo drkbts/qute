@@ -1,10 +1,10 @@
 import unittest
-import numpy as np
 from compiler import (
-    QInt, Qbool, Qint, QintBitRef, ClassicalVariable, Cbool, Cint, Hadamard, XGate, CNOT, QIntAdd, Measure,
+    QInt, Qbool, Qint, QintBitRef, Cbool, Cint, Hadamard, XGate, CNOT, Measure,
     Program, LinearTypeChecker, LinearTypeError, GateOptimizer, QuantumSimulator,
-    QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate
+    QFT, QFTInverse, Uncompute, Ifq, ifq, Negate, scope, ALL, For, forq
 )
+
 
 class TestQute(unittest.TestCase):
     def test_variable_allocations(self):
@@ -348,14 +348,6 @@ class TestQute(unittest.TestCase):
             LinearTypeChecker().check(prog_ifq_measure)
         self.assertIn("Measurement is not allowed inside a quantum conditional block", str(ctx.exception))
 
-        # 6. Test Ifq Linear Safety Violations: Quantum allocation outside of Uncompute
-        prog_ifq_alloc = Program([
-            ctrl4 := Qbool(),
-            ifq(ctrl4, then_body=[temp := Qbool(), XGate(temp)])
-        ])
-        with self.assertRaises(LinearTypeError) as ctx:
-            LinearTypeChecker().check(prog_ifq_alloc)
-        self.assertIn("Quantum variable allocation is only allowed inside an Uncompute block", str(ctx.exception))
 
         # 7. Test Ifq Execution Correctness: then_body when control is |1>
         prog_exec_then = Program([
@@ -426,6 +418,151 @@ class TestQute(unittest.TestCase):
         LinearTypeChecker().check(prog_uncompute_ifq)
         sim_uncompute = QuantumSimulator()
         sim_uncompute.run(prog_uncompute_ifq)
+
+    def test_implicit_scopes(self):
+        # 1. Test basic Scope syntax and representation
+        s = scope([
+            t := Qbool("t"),
+            Hadamard(t)
+        ])
+        self.assertEqual(str(s), "scope([Qbool('t'), Hadamard(t)])")
+
+        # 2. Test Scope selective uncomputation: local variable uncomputed, external preserved!
+        prog = Program([
+            y := Qbool(),
+            res_y := Cbool(),
+            scope([
+                t := Qbool(),      # Local
+                Hadamard(t),       # Local operation (gets inverted!)
+                CNOT(t, y)         # Crossing operation (not inverted!)
+            ]),
+            Measure(y, res_y)
+        ])
+        LinearTypeChecker().check(prog)
+        sim = QuantumSimulator()
+        outcomes = sim.run(prog)
+        self.assertIn("res_y", outcomes)
+
+        # 3. Test direct allocation and auto-uncomputation inside ifq branches (no explicit Uncompute wrapper!)
+        prog_ifq_scope = Program([
+            ctrl := Qbool(),
+            target := Qbool(),
+            res_c := Cbool(),
+            res_t := Cbool(),
+            Hadamard(ctrl),
+            ifq(ctrl, then_body=[
+                temp := Qbool(),       # Allocated directly inside ifq branch!
+                Hadamard(temp),
+                CNOT(temp, target)     # Copies state, temp gets auto-uncomputed!
+            ]),
+            Measure(ctrl, res_c),
+            Measure(target, res_t)
+        ])
+        LinearTypeChecker().check(prog_ifq_scope)
+        sim_ifq = QuantumSimulator()
+        sim_ifq.run(prog_ifq_scope)
+
+    def test_variable_initializers(self):
+        # 1. Test Qbool and Qint initialization to values
+        prog_val = Program([
+            b := Qbool(init=True),
+            x := QInt[3](init=5),
+            res_b := Cbool(),
+            res_x := Cint(),
+            Measure(b, res_b),
+            Measure(x, res_x)
+        ])
+        LinearTypeChecker().check(prog_val)
+        sim_val = QuantumSimulator()
+        outcomes_val = sim_val.run(prog_val)
+        self.assertEqual(outcomes_val["res_b"], 1)
+        self.assertEqual(outcomes_val["res_x"], 5)
+
+        # 2. Test Qbool and Qint initialization to ALL (superposition)
+        prog_all = Program([
+            b_all := Qbool(init=ALL),
+            x_all := QInt[3](init=ALL),
+            res_b_all := Cbool(),
+            res_x_all := Cint(),
+            Measure(b_all, res_b_all),
+            Measure(x_all, res_x_all)
+        ])
+        LinearTypeChecker().check(prog_all)
+        sim_all = QuantumSimulator()
+        # Outcomes should be probabilistic; running shows it parses, runs and executes perfectly
+        sim_all.run(prog_all)
+
+        # 3. Test keyword-less initialization for Qbool and Qint
+        prog_kwless = Program([
+            b_kwless := Qbool(True),
+            x_kwless := QInt[3](5),
+            res_b_kw := Cbool(),
+            res_x_kw := Cint(),
+            Measure(b_kwless, res_b_kw),
+            Measure(x_kwless, res_x_kw)
+        ])
+        LinearTypeChecker().check(prog_kwless)
+        sim_kw = QuantumSimulator()
+        outcomes_kw = sim_kw.run(prog_kwless)
+        self.assertEqual(outcomes_kw["res_b_kw"], 1)
+        self.assertEqual(outcomes_kw["res_x_kw"], 5)
+
+        # 4. Test keyword-less initialization to ALL
+        prog_all_kwless = Program([
+            b_all_kw := Qbool(ALL),
+            x_all_kw := QInt[3](ALL),
+            res_b_all_kw := Cbool(),
+            res_x_all_kw := Cint(),
+            Measure(b_all_kw, res_b_all_kw),
+            Measure(x_all_kw, res_x_all_kw)
+        ])
+        LinearTypeChecker().check(prog_all_kwless)
+        sim_all_kw = QuantumSimulator()
+        sim_all_kw.run(prog_all_kwless)
+
+    def test_for_loops(self):
+        # 1. Test basic forq loop unrolling, type-checking, and execution
+        x = QInt[3]()
+        res = Cint()
+        prog = Program([
+            x,
+            res,
+            forq(range(3), lambda i: [
+                Hadamard(x[i])
+            ]),
+            Measure(x, res)
+        ])
+
+        # This is equivalent to applying Hadamard to each qubit of register x, yielding uniform superposition!
+        LinearTypeChecker().check(prog)
+        # Verify it runs and produces classical results 0 to 7
+        outcomes = set()
+        for _ in range(50):
+            sim = QuantumSimulator()
+            outcomes.add(sim.run(prog)["res"])
+
+        self.assertTrue(outcomes.issubset(set(range(8))))
+        self.assertTrue(len(outcomes) > 1)
+
+        # 2. Test inverting a forq loop inside Uncompute
+        y = Qbool()
+        res_y = Cbool()
+        prog_inv = Program([
+            y,
+            res_y,
+            Uncompute([
+                t := Qbool(),
+                forq(range(2), lambda _: [
+                    Hadamard(t) # H . H = I, perfectly uncomputes!
+                ]),
+                CNOT(t, y)
+            ]),
+            Measure(y, res_y)
+        ])
+        LinearTypeChecker().check(prog_inv)
+        sim_inv = QuantumSimulator()
+        sim_inv.run(prog_inv)
+
 
 if __name__ == "__main__":
     unittest.main()

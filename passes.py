@@ -4,9 +4,10 @@ Compiler analysis and optimization passes for Qute.
 from typing import List, Dict, Union
 from language import (
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
-    Cbool, Cint, Gate, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
-    QFT, QFTInverse, QModExp, Uncompute, Ifq, Negate
+    Cbool, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
+    QFT, QFTInverse, QModExp, Ifq, Scope, For
 )
+
 
 class LinearTypeError(Exception):
     """Raised when a quantum variable violates substructural linear type rules."""
@@ -35,16 +36,19 @@ def get_inverse(node: ASTNode) -> ASTNode:
                 f"cannot mathematically invert modular exponentiation."
             )
         return QModExp(node.target, node.exponent, inv_base, node.modulus)
-    elif isinstance(node, Uncompute):
+    elif isinstance(node, Scope):
         # The net effect of a self-uncomputing block is a unitary identity (U^† U = I).
         # Therefore, its inverse is mathematically itself.
-        return Uncompute(node.body)
+        return type(node)(node.body)
     elif isinstance(node, Ifq):
         return Ifq(
             node.cond,
-            [get_inverse(n) for n in reversed(node.then_body)],
-            [get_inverse(n) for n in reversed(node.else_body)]
+            get_inverse(node.then_body),
+            get_inverse(node.else_body)
         )
+    elif isinstance(node, For):
+        inv_body = [get_inverse(n) for n in reversed(node.body)]
+        return Scope(inv_body)
     elif isinstance(node, Measure):
         raise LinearTypeError("Uncomputation error: Measurement is non-unitary and cannot be uncomputed.")
     else:
@@ -217,7 +221,7 @@ class LinearTypeChecker:
                     f"'{node.target.name}'."
                 )
 
-        elif isinstance(node, Uncompute):
+        elif isinstance(node, Scope):
             # 1. Identify local declarations in body
             local_decls = set()
             for b_node in node.body:
@@ -244,34 +248,34 @@ class LinearTypeChecker:
                     self.active_vars.pop(decl_name)
                     self.consumed_vars[decl_name] = "uncomputed"
 
+        elif isinstance(node, For):
+            for b_node in node.body:
+                self._check_node(b_node)
+
         elif isinstance(node, Ifq):
             self._assert_active(node.cond.name)
 
-            # Validate body block contents recursively (no measurements, no classical, no free allocations)
-            def validate_ifq_body(nodes, inside_uncompute=False):
+            # Validate body block contents recursively (no measurements, no classical)
+            def validate_ifq_body(nodes):
                 for sub_node in nodes:
                     if isinstance(sub_node, Measure):
                         raise LinearTypeError("Physical safety violation: Measurement is not allowed inside a quantum conditional block.")
                     if isinstance(sub_node, ClassicalVariable):
                         raise LinearTypeError("Physical safety violation: Classical variables cannot be declared inside a quantum conditional block.")
-                    if isinstance(sub_node, (Qbool, Qint)) and not inside_uncompute:
-                        raise LinearTypeError("Physical safety violation: Quantum variable allocation is only allowed inside an Uncompute block within a quantum conditional.")
-                    if isinstance(sub_node, Uncompute):
-                        validate_ifq_body(sub_node.body, inside_uncompute=True)
+                    if isinstance(sub_node, Scope):
+                        validate_ifq_body(sub_node.body)
                     if isinstance(sub_node, Ifq):
-                        validate_ifq_body(sub_node.then_body, inside_uncompute)
-                        validate_ifq_body(sub_node.else_body, inside_uncompute)
+                        validate_ifq_body(sub_node.then_body.body)
+                        validate_ifq_body(sub_node.else_body.body)
 
-            validate_ifq_body(node.then_body)
-            validate_ifq_body(node.else_body)
+            validate_ifq_body(node.then_body.body)
+            validate_ifq_body(node.else_body.body)
 
             # Check both bodies with the condition active as a const control
             self.active_controls.append(node.cond)
             try:
-                for b_node in node.then_body:
-                    self._check_node(b_node)
-                for b_node in node.else_body:
-                    self._check_node(b_node)
+                self._check_node(node.then_body)
+                self._check_node(node.else_body)
             finally:
                 self.active_controls.pop()
 
@@ -324,7 +328,7 @@ class GateOptimizer:
             if isinstance(node, Hadamard) and isinstance(prev, Hadamard):
                 if (
                     node.target.name == prev.target.name
-                    and type(node.target) == type(prev.target)
+                    and isinstance(node.target, Qint) == isinstance(prev.target, Qint)
                     and (
                         (isinstance(node.target, Qint) and node.mask == prev.mask)
                         or (not isinstance(node.target, Qint) and node.target.bit_idx == prev.target.bit_idx)
@@ -339,7 +343,7 @@ class GateOptimizer:
             if isinstance(node, XGate) and isinstance(prev, XGate):
                 if (
                     node.target.name == prev.target.name
-                    and type(node.target) == type(prev.target)
+                    and isinstance(node.target, Qint) == isinstance(prev.target, Qint)
                     and (
                         (isinstance(node.target, Qint) and node.mask == prev.mask)
                         or (not isinstance(node.target, Qint) and node.target.bit_idx == prev.target.bit_idx)

@@ -1,0 +1,7 @@
+# Hello Random: Standalone Qute Example
+# Allocates a quantum boolean in uniform superposition and measures it
+
+b: qbool = all
+res: cbool
+
+res <- b

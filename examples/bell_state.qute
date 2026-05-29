@@ -1,0 +1,16 @@
+# Bell State Creation in Standalone Qute
+# Includes a local temporary uncompute scope 'temp'
+
+ctrl: qbool = all
+target: qbool
+
+res_c: cbool
+res_t: cbool
+
+ifq ctrl:
+    temp: qbool = all
+    ifq temp:
+        !target
+
+res_c <- ctrl
+res_t <- target

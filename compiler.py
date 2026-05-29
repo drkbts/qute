@@ -8,25 +8,31 @@ This file acts as a facade re-exporting modules from:
 - simulator.py (QuantumSimulator)
 """
 
-from typing import List, Dict, Set, Union, Tuple
-import numpy as np
-
 # Re-export core language components
-from language import (
+from language import (  # noqa: F401
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
     Cbool, Cint, QInt, Gate, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
-    QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate
+    QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate, Scope, scope, ALL, For, forq
 )
 
 # Re-export compiler passes
-from passes import (
+from passes import (  # noqa: F401
     LinearTypeError, LinearTypeChecker, GateOptimizer
 )
 
 # Re-export simulator
-from simulator import (
+from simulator import (  # noqa: F401
     QuantumSimulator
 )
+
+__all__ = [
+    'ASTNode', 'QubitReference', 'Qbool', 'QintBitRef', 'Qint', 'ClassicalVariable',
+    'Cbool', 'Cint', 'QInt', 'Gate', 'Hadamard', 'XGate', 'CNOT', 'QIntAdd', 'Measure', 'Program',
+    'QFT', 'QFTInverse', 'QModExp', 'Uncompute', 'Ifq', 'ifq', 'Negate', 'Scope', 'scope', 'ALL',
+    'For', 'forq',
+    'LinearTypeError', 'LinearTypeChecker', 'GateOptimizer',
+    'QuantumSimulator'
+]
 
 # =====================================================================
 # High-Level Verification & Demonstrations
@@ -79,7 +85,7 @@ if __name__ == "__main__":
 
     # Run the simulation 200 times to observe the superposition state distribution
     print("\nSimulating 200 runs of the quantum addition circuit...")
-    counts: Dict[int, int] = {}
+    counts: dict[int, int] = {}
     for _ in range(200):
         run_sim = QuantumSimulator()
         res = run_sim.run(arithmetic_program)["res"]
@@ -109,7 +115,7 @@ if __name__ == "__main__":
 
     # Run the simulation 200 times
     print("\nSimulating 200 runs of the Walsh-Hadamard transform...")
-    counts_y: Dict[int, int] = {}
+    counts_y: dict[int, int] = {}
     for _ in range(200):
         run_sim = QuantumSimulator()
         res = run_sim.run(wh_program)["res_y"]
@@ -159,12 +165,13 @@ if __name__ == "__main__":
     # 2. Performing high-level quantum arithmetic on a qbool
     try:
         print("\nChecking Case #2: QIntAdd with a Qbool variable...")
-        invalid_2 = Program([
+        from typing import cast
+        invalid_2 = Program(cast(list[ASTNode], [
             b_err := Qbool(),
             c_err := Cbool(),
-            b_err + 2,  # Throws TypeError in Python because b_err is a Qbool!
+            b_err + 2,  # type: ignore
             Measure(b_err, c_err)
-        ])
+        ]))
     except TypeError as e:
         print(f"❌ Caught expected Python TypeError: {e}")
 

@@ -6,9 +6,10 @@ from typing import List, Dict, Union, Tuple
 import numpy as np
 from language import (
     Qbool, Qint, ClassicalVariable, Hadamard, XGate, CNOT,
-    QIntAdd, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Uncompute, Ifq, Negate
+    QIntAdd, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For
 )
 from passes import get_inverse
+
 
 class QuantumSimulator:
     """
@@ -35,11 +36,13 @@ class QuantumSimulator:
                 elif isinstance(node, Qint):
                     self.var_to_indices[node.name] = list(range(self.num_qubits, self.num_qubits + node.size))
                     self.num_qubits += node.size
-                elif isinstance(node, Uncompute):
+                elif isinstance(node, Scope):
+                    allocate_variables(node.body)
+                elif isinstance(node, For):
                     allocate_variables(node.body)
                 elif isinstance(node, Ifq):
-                    allocate_variables(node.then_body)
-                    allocate_variables(node.else_body)
+                    allocate_variables(node.then_body.body)
+                    allocate_variables(node.else_body.body)
 
         allocate_variables(program.body)
 
@@ -54,7 +57,26 @@ class QuantumSimulator:
         # 2. Sequential instruction execution
         def execute_nodes(nodes):
             for node in nodes:
-                if isinstance(node, (Qbool, Qint, ClassicalVariable)):
+                if isinstance(node, (Qbool, Qint)):
+                    if hasattr(node, "init") and node.init != 0 and node.init is not False:
+                        if isinstance(node, Qbool):
+                            idx = self.var_to_indices[node.name][0]
+                            if node.init == "all":
+                                self._apply_single_qubit_gate(H_matrix, idx)
+                            elif node.init:
+                                self._apply_single_qubit_gate(X_matrix, idx)
+                        elif isinstance(node, Qint):
+                            indices = self.var_to_indices[node.name]
+                            if node.init == "all":
+                                for idx in indices:
+                                    self._apply_single_qubit_gate(H_matrix, idx)
+                            elif isinstance(node.init, int):
+                                for bit_pos, idx in enumerate(indices):
+                                    if (node.init >> bit_pos) & 1:
+                                        self._apply_single_qubit_gate(X_matrix, idx)
+                    continue
+
+                elif isinstance(node, ClassicalVariable):
                     continue
 
                 elif isinstance(node, Hadamard):
@@ -74,12 +96,12 @@ class QuantumSimulator:
                     ctrl_idx = self._resolve_physical_index(node.cond)
                     # Then branch
                     self.active_controls.append((ctrl_idx, 1))
-                    execute_nodes(node.then_body)
+                    execute_nodes([node.then_body])
                     self.active_controls.pop()
                     # Else branch
-                    if node.else_body:
+                    if node.else_body and node.else_body.body:
                         self.active_controls.append((ctrl_idx, 0))
-                        execute_nodes(node.else_body)
+                        execute_nodes([node.else_body])
                         self.active_controls.pop()
 
                 elif isinstance(node, QIntAdd):
@@ -94,15 +116,50 @@ class QuantumSimulator:
                 elif isinstance(node, QModExp):
                     self._apply_qmod_exp(node.target.name, node.exponent.name, node.base, node.modulus)
 
-                elif isinstance(node, Uncompute):
-                    # Execute forward operations
+                elif isinstance(node, For):
                     execute_nodes(node.body)
-                    # Execute inverses of state-changing operations in reverse order
+
+                elif isinstance(node, Scope):
+                    # 1. Identify local declarations in body
+                    local_decls = set(
+                        b_node.name for b_node in node.body
+                        if isinstance(b_node, (Qbool, Qint))
+                    )
+
+                    # 2. Execute forward operations
+                    execute_nodes(node.body)
+
+                    # 3. Helper to recursively identify crossing/external operations
+                    def is_crossing_operation(n, local_decs):
+                        if isinstance(n, (Qbool, Qint, ClassicalVariable)):
+                            return False
+                        if isinstance(n, Scope):
+                            return any(is_crossing_operation(sub, local_decs) for sub in n.body)
+                        if isinstance(n, For):
+                            return any(is_crossing_operation(sub, local_decs) for sub in n.body)
+                        if isinstance(n, Ifq):
+                            return (
+                                is_crossing_operation(n.then_body, local_decs) or
+                                is_crossing_operation(n.else_body, local_decs)
+                            )
+                        if hasattr(n, "target"):
+                            target_name = n.target.name
+                            if target_name not in local_decs:
+                                return True
+                        return False
+
+                    # 4. Identify non-crossing state-changing operations in reverse order
                     state_nodes = [
                         n for n in node.body
                         if not isinstance(n, (Qbool, Qint, ClassicalVariable))
                     ]
-                    for n in reversed(state_nodes):
+                    local_state_nodes = [
+                        n for n in state_nodes
+                        if not is_crossing_operation(n, local_decls)
+                    ]
+
+                    # 5. Automatically execute mathematical inverses of local computations
+                    for n in reversed(local_state_nodes):
                         inv_node = get_inverse(n)
                         execute_nodes([inv_node])
 
