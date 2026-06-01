@@ -1,6 +1,6 @@
 # Qute: High-Level Substructural Quantum Programming Language
 
-Qute is a premium, high-level, strongly-typed **Quantum Programming Language (QPL)** embedded directly in Python. Designed around a **no-qubit philosophy**, it enables developers to think and program in higher levels of abstraction using register-wide types rather than individual raw qubits. 
+Qute is a premium, high-level, strongly-typed **Quantum Programming Language (QPL)** embedded directly in Python. Designed around a **no-qubit philosophy**, it enables developers to think and program in higher levels of abstraction using register-wide types rather than individual raw qubits.
 
 Equipped with a compile-time static substructural **Linear Type Checker**, an **AST Gate Optimizer**, a **Circuit Visualizer**, and a **State-Vector Quantum Simulator**, Qute provides a complete pipeline from code construction to simulation execution.
 
@@ -55,6 +55,7 @@ By default, newly allocated quantum variables (`Qbool`, `Qint`) are initialized 
 To eliminate allocation boilerplate, Qute supports **first-class variable initializers** directly inside the declarations via the `init` parameter:
 
 #### A. Classical Value Initialization
+
 Initialize a register directly to an integer or boolean value. Under the hood, the compiler automatically generates the required $X$ gate sequences to prepare the target state:
 
 ```python
@@ -66,6 +67,7 @@ b := Qbool(True)
 ```
 
 #### B. Uniform Superposition (`ALL`)
+
 Initialize a register directly to a uniform superposition of all basis states. Under the hood, the compiler automatically applies the Walsh-Hadamard transform (`H` gate) to all qubits in the register:
 
 ```python
@@ -88,7 +90,6 @@ x + 3
 
 Mathematical transformations are handled dynamically at the state-vector level without requiring manual qubit routing.
 
-
 ### 3. Supported Quantum Gates & Operations
 
 Qute supports a rich, mathematically complete set of quantum gates and mathematical transformations:
@@ -99,12 +100,12 @@ Qute supports a rich, mathematically complete set of quantum gates and mathemati
 | **Pauli-X** | `XGate(target, mask=None)` or `Negate(target)` | $X = \begin{pmatrix} 0 & 1 \\ 1 & 0 \end{pmatrix}$ | Quantum NOT gate. |
 | **Pauli-Y** | `YGate(target, mask=None)` | $Y = \begin{pmatrix} 0 & -i \\ i & 0 \end{pmatrix}$ | Pauli-Y gate (complex phase rotation). |
 | **Pauli-Z** | `ZGate(target, mask=None)` | $Z = \begin{pmatrix} 1 & 0 \\ 0 & -1 \end{pmatrix}$ | Pauli-Z phase-flip gate. |
-| **Phase Shift** | `PhaseGate(target, phi, mask=None)` | $P(\phi) = \begin{pmatrix} 1 & 0 \\ 0 & e^{i\phi} \end{pmatrix}$ | Introduces continuous phase shift $\phi$ to $|1\rangle$. |
+| **Phase Shift** | `PhaseGate(target, phi, mask=None)` | $P(\phi) = \begin{pmatrix} 1 & 0 \\ 0 & e^{i\phi} \end{pmatrix}$ | Introduces continuous phase shift $\phi$ to $\vert1\rangle$. |
 | **Controlled-NOT** | `CNOT(control, target)` | $CX$ | Entangles two qubits. |
 | **Swap Gate** | `SwapGate(q1, q2)` | $SWAP$ | Swaps the quantum states of two registers/qubits. |
 | **QFT** | `QFT(target)` | $QFT$ | Performs Quantum Fourier Transform on a full register. |
 | **QFT Inverse** | `QFTInverse(target)` | $QFT^\dagger$ | Inverse Quantum Fourier Transform. |
-| **Modular Exp** | `target.mod_exp(base, exponent, modulus)` | $|x\rangle|y\rangle \to |x\rangle|(y \cdot a^x) \bmod M\rangle$ | Modular exponentiation for phase estimation algorithms. |
+| **Modular Exp** | `target.mod_exp(base, exponent, modulus)` | $\vert x\rangle\vert y\rangle \to \vert x\rangle\vert(y \cdot a^x) \bmod M\rangle$ | Modular exponentiation for phase estimation algorithms. |
 
 ### 4. Register-Wide & Masked Gates
 
@@ -175,6 +176,7 @@ A highly optimized Fortran-ordered multi-dimensional state-vector simulator that
 ### 4. Circuit Visualizer (`visualizer.py`)
 
 A powerful static visualization suite that translates a parsed Qute AST Program into both:
+
 * **Beautiful Unicode ASCII Art**: Clean, terminal-friendly tracks showing qubit allocations, operations, vertical control lines, and measurement gates.
 * **Markdown Mermaid Flowcharts**: Sleek, modern diagrams utilizing customizable flow layouts with styled gate nodes (`#2a9d8f`), controls (`#e76f51`), and measurement blocks (`#e9c46a`).
 
@@ -226,9 +228,11 @@ python3 test_compiler.py
 The Qute compiler includes a **`CircuitVisualizer`** capable of generating both beautiful terminal-friendly **Unicode ASCII art** and markdown-integrated **Mermaid flowchart diagrams** directly from parsed program ASTs.
 
 ### 1. Bell State Creation (`examples/bell_state.qute`)
+
 This program allocates a control qubit `ctrl` in a uniform superposition (`all`), a target qubit `target`, and a local temporary scratch variable `temp` inside a conditional `ifq` branch. At the end of the `ifq` branch, `temp` is automatically uncomputed back to $|0\rangle$, allowing the physical wire resources to be recycled.
 
 **Parsed Standalone Qute Program:**
+
 ```qute
 # Bell State Creation in Standalone Qute
 # Includes a local temporary uncompute scope 'temp'
@@ -249,6 +253,7 @@ res_t <- target
 ```
 
 **Compiled Unicode ASCII Art Diagram:**
+
 ```text
 ctrl   : ──[H]──────●───────●──────[M]───
                     │       │           
@@ -256,9 +261,11 @@ target : ──[M]─────────────[X]──────�
                     │       │           
 temp   : ──────────[H]──────●────────────
 ```
+
 *(Notice how the temporary qubit `temp` is dynamically allocated on a separate track, superposed, used as a control, and its actions are tracked sequentially)*
 
 **Compiled Markdown Mermaid Flowchart:**
+
 ```mermaid
 %%{init: { 'flowchart': { 'curve': 'step' } } }%%
 flowchart LR
@@ -308,9 +315,11 @@ flowchart LR
 ---
 
 ### 2. Hello Random Generator (`examples/hello_random.qute`)
+
 This program allocates a single `qbool` `b` in uniform superposition (`all`) and immediately measures it, producing a random bit. By executing this loop iteratively in Python, a random bit string of arbitrary length is generated with linear memory scaling (reusing a single physical qubit).
 
 **Parsed Standalone Qute Program:**
+
 ```qute
 # Hello Random: Standalone Qute Example
 # Allocates a quantum boolean in uniform superposition and measures it
@@ -322,11 +331,13 @@ res <- b
 ```
 
 **Compiled Unicode ASCII Art Diagram:**
+
 ```text
 b : ──[H]─────[M]───
 ```
 
 **Compiled Markdown Mermaid Flowchart:**
+
 ```mermaid
 %%{init: { 'flowchart': { 'curve': 'step' } } }%%
 flowchart LR
@@ -452,11 +463,14 @@ Quantum algorithms often require repeating sequences of parameterized quantum op
 Qute introduces a first-class **classical-controlled loop** to encapsulate bounded loops directly inside the program AST:
 
 * **Standalone Qute Syntax (`.qute`)**: Writes standard, intuitive **`for`** loop keywords over classical ranges:
+
   ```qute
   for i in range(3):
       Hadamard(x[i])
   ```
+
 * **Python-Embedded DSL**: Because **`for`** is a reserved keyword in Python, the Python API uses **`forq`** (which constructs a `For` AST node) accepting a Python iterable and a callback:
+
   ```python
   from compiler import Program, QInt, Cint, Hadamard, forq, Measure, LinearTypeChecker
 
@@ -482,7 +496,9 @@ Under the hood, the loop is automatically unrolled at compile time. Additionally
 To ensure physical correctness (conforming to the unitary evolution of quantum states and preventing implicit measurement or scope mismatches), Qute defines strict compile-time boundaries on what can occur inside an `ifq` block:
 
 #### 1. ✅ Fully Supported (Any Unitary Block)
+
 Any operation that is physically **unitary** is completely allowed, including:
+
 * **All Quantum Gates**: `Hadamard(x)`, `XGate(y)`, `Negate(y)`, `YGate(x)`, `ZGate(x)`, `PhaseGate(x, phi)`, `SwapGate(x, y)`, or nested `ifq` blocks (yielding multi-controlled structures).
 * **Inplace Quantum Arithmetic**: `x + 3` or `x - 1` (yielding controlled modular register addition).
 * **Quantum Transforms**: `QFT(x)` or `QFTInverse(y)` (yielding controlled-QFT).
@@ -491,7 +507,9 @@ Any operation that is physically **unitary** is completely allowed, including:
 * **Direct Quantum Variable Allocations**: Since `then_body` and `else_body` are treated as **implicit uncompute scopes**, you can allocate new temporary quantum registers (like `temp := Qbool()`) **directly** inside these branches! The compiler will automatically uncompute and recycle them at the branch boundary with zero boilerplate!
 
 #### 2. ❌ Statically Forbidden (Physical Violations)
+
 The `LinearTypeChecker` will statically reject the following operations inside `ifq` or `ifq-else` branches:
+
 * **Measurements (`Measure`)**: Conditional measurement under a quantum control implicitly collapses the control qubit, causing decoherence.
 * **Classical Variable Declarations (`Cbool`, `Cint`)**: Classical registers cannot exist in a quantum superposition.
 
