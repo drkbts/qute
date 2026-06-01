@@ -243,10 +243,20 @@ class LinearTypeChecker:
             # 4. Safe deallocation/recycling of safe local variables:
             # Since they are mathematically guaranteed to have returned to |0>,
             # we remove them from active_vars so they don't trigger liveness exceptions.
+            # We also clean up local declarations completely so they do not leak globally.
             for decl_name in local_decls:
                 if decl_name in self.active_vars:
                     self.active_vars.pop(decl_name)
-                    self.consumed_vars[decl_name] = "uncomputed"
+                if decl_name in self.consumed_vars:
+                    self.consumed_vars.pop(decl_name)
+
+            local_classicals = set(
+                b_node.name for b_node in node.body
+                if isinstance(b_node, ClassicalVariable)
+            )
+            for decl_name in local_classicals:
+                if decl_name in self.classical_vars:
+                    self.classical_vars.pop(decl_name)
 
         elif isinstance(node, For):
             for b_node in node.body:
@@ -307,6 +317,62 @@ class LinearTypeChecker:
             )
 
 
+def is_same_target(t1, t2) -> bool:
+    if isinstance(t1, QintBitRef) and isinstance(t2, QintBitRef):
+        parent1 = getattr(t1, "parent", t1.name)
+        parent2 = getattr(t2, "parent", t2.name)
+        parent_match = (parent1 is parent2) if not (isinstance(parent1, str) or isinstance(parent2, str)) else (parent1 == parent2)
+        return parent_match and t1.bit_idx == t2.bit_idx
+    if type(t1) is type(t2):
+        return t1 is t2
+    return False
+
+
+def optimize_list(nodes: List[ASTNode]) -> List[ASTNode]:
+    optimized_body: List[ASTNode] = []
+
+    for node in nodes:
+        if isinstance(node, Scope):
+            node.body = optimize_list(node.body)
+            optimized_body.append(node)
+            continue
+        elif isinstance(node, For):
+            node.body = optimize_list(node.body)
+            optimized_body.append(node)
+            continue
+        elif isinstance(node, Ifq):
+            node.then_body = Scope(optimize_list(node.then_body.body))
+            node.else_body = Scope(optimize_list(node.else_body.body))
+            optimized_body.append(node)
+            continue
+
+        if not optimized_body:
+            optimized_body.append(node)
+            continue
+
+        prev = optimized_body[-1]
+
+        # Hadamard cancellation: H . H = I on the exact same qubit/register location
+        if isinstance(node, Hadamard) and isinstance(prev, Hadamard):
+            if is_same_target(node.target, prev.target) and node.mask == prev.mask:
+                optimized_body.pop()
+                target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
+                print(f"⚡ Optimizer: Canceled consecutive H gates on '{target_str}'")
+                continue
+
+        # XGate cancellation: X . X = I on the exact same qubit/register location
+        if isinstance(node, XGate) and isinstance(prev, XGate):
+            if is_same_target(node.target, prev.target) and node.mask == prev.mask:
+                optimized_body.pop()
+                target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
+                print(f"⚡ Optimizer: Canceled consecutive X gates on '{target_str}'")
+                continue
+
+        optimized_body.append(node)
+
+    return optimized_body
+
+
 class GateOptimizer:
     """
     Compilation pass that optimizes the instruction stream:
@@ -315,45 +381,4 @@ class GateOptimizer:
     """
     @staticmethod
     def optimize(program: Program) -> Program:
-        optimized_body: List[ASTNode] = []
-
-        for node in program.body:
-            if not optimized_body:
-                optimized_body.append(node)
-                continue
-
-            prev = optimized_body[-1]
-
-            # Hadamard cancellation: H . H = I on the exact same qubit/register location
-            if isinstance(node, Hadamard) and isinstance(prev, Hadamard):
-                if (
-                    node.target.name == prev.target.name
-                    and isinstance(node.target, Qint) == isinstance(prev.target, Qint)
-                    and (
-                        (isinstance(node.target, Qint) and node.mask == prev.mask)
-                        or (not isinstance(node.target, Qint) and node.target.bit_idx == prev.target.bit_idx)
-                    )
-                ):
-                    optimized_body.pop()
-                    target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
-                    print(f"⚡ Optimizer: Canceled consecutive H gates on '{target_str}'")
-                    continue
-
-            # XGate cancellation: X . X = I on the exact same qubit/register location
-            if isinstance(node, XGate) and isinstance(prev, XGate):
-                if (
-                    node.target.name == prev.target.name
-                    and isinstance(node.target, Qint) == isinstance(prev.target, Qint)
-                    and (
-                        (isinstance(node.target, Qint) and node.mask == prev.mask)
-                        or (not isinstance(node.target, Qint) and node.target.bit_idx == prev.target.bit_idx)
-                    )
-                ):
-                    optimized_body.pop()
-                    target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
-                    print(f"⚡ Optimizer: Canceled consecutive X gates on '{target_str}'")
-                    continue
-
-            optimized_body.append(node)
-
-        return Program(optimized_body)
+        return Program(optimize_list(program.body))

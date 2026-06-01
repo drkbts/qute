@@ -73,8 +73,10 @@ class Qbool(ASTNode, QubitReference):
 
 class QintBitRef(QubitReference):
     """Represents a reference to a specific bit index inside a qint."""
-    def __init__(self, parent_name: str, bit_idx: int):
+    def __init__(self, parent: Union[str, 'Qint'], bit_idx: int):
+        parent_name = parent if isinstance(parent, str) else parent.name
         super().__init__(parent_name, bit_idx)
+        self.parent = parent
 
 
 class Qint(ASTNode):
@@ -100,7 +102,7 @@ class Qint(ASTNode):
                 f"Static bounds violation: Index {idx} is out of bounds for "
                 f"qint<{self.size}> '{self.name}'."
             )
-        return QintBitRef(self.name, idx)
+        return QintBitRef(self, idx)
 
     def __repr__(self) -> str:
         if self.init != 0:

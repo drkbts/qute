@@ -5,7 +5,7 @@ Multi-qubit state-vector quantum simulator for Qute.
 from typing import List, Dict, Union, Tuple
 import numpy as np
 from language import (
-    Qbool, Qint, ClassicalVariable, Hadamard, XGate, CNOT,
+    Qbool, Qint, QintBitRef, ClassicalVariable, Hadamard, XGate, CNOT,
     QIntAdd, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For
 )
 from passes import get_inverse
@@ -18,8 +18,8 @@ class QuantumSimulator:
     of the underlying system qubits.
     """
     def __init__(self):
-        # Maps variable name to a list of its assigned physical qubit indices
-        self.var_to_indices: Dict[str, List[int]] = {}
+        # Maps variable name (string) or object ID (int) to a list of its assigned physical qubit indices
+        self.var_to_indices: Dict[Union[str, int], List[int]] = {}
         self.num_qubits = 0
         self.state: np.ndarray = np.array([1.0], dtype=np.complex128)
         self.active_controls: List[Tuple[int, int]] = []
@@ -27,24 +27,50 @@ class QuantumSimulator:
     def run(self, program: Program) -> Dict[str, Union[bool, int]]:
         measurement_results: Dict[str, Union[bool, int]] = {}
 
-        # 1. Map variables recursively to absolute qubit indexes
-        def allocate_variables(nodes):
+        # 1. Map variables recursively to absolute qubit indexes with qubit recycling
+        free_indices: List[int] = []
+        next_raw_index = 0
+
+        def allocate_indices(size: int) -> List[int]:
+            nonlocal next_raw_index
+            allocated = []
+            while free_indices and len(allocated) < size:
+                allocated.append(free_indices.pop())
+            while len(allocated) < size:
+                allocated.append(next_raw_index)
+                next_raw_index += 1
+            return allocated
+
+        def free_indices_list(indices: List[int]):
+            free_indices.extend(indices)
+
+        def pre_allocate(nodes):
             for node in nodes:
                 if isinstance(node, Qbool):
-                    self.var_to_indices[node.name] = [self.num_qubits]
-                    self.num_qubits += 1
+                    indices = allocate_indices(1)
+                    self.var_to_indices[id(node)] = indices
+                    self.var_to_indices[node.name] = indices
                 elif isinstance(node, Qint):
-                    self.var_to_indices[node.name] = list(range(self.num_qubits, self.num_qubits + node.size))
-                    self.num_qubits += node.size
+                    indices = allocate_indices(node.size)
+                    self.var_to_indices[id(node)] = indices
+                    self.var_to_indices[node.name] = indices
                 elif isinstance(node, Scope):
-                    allocate_variables(node.body)
+                    local_decls = [
+                        b_node for b_node in node.body
+                        if isinstance(b_node, (Qbool, Qint))
+                    ]
+                    pre_allocate(node.body)
+                    for decl in local_decls:
+                        indices = self.var_to_indices[id(decl)]
+                        free_indices_list(indices)
                 elif isinstance(node, For):
-                    allocate_variables(node.body)
+                    pre_allocate(node.body)
                 elif isinstance(node, Ifq):
-                    allocate_variables(node.then_body.body)
-                    allocate_variables(node.else_body.body)
+                    pre_allocate(node.then_body.body)
+                    pre_allocate(node.else_body.body)
 
-        allocate_variables(program.body)
+        pre_allocate(program.body)
+        self.num_qubits = next_raw_index
 
         # Initialize the global state vector to |00...0>
         self.state = np.zeros(2**self.num_qubits, dtype=np.complex128)
@@ -60,13 +86,13 @@ class QuantumSimulator:
                 if isinstance(node, (Qbool, Qint)):
                     if hasattr(node, "init") and node.init != 0 and node.init is not False:
                         if isinstance(node, Qbool):
-                            idx = self.var_to_indices[node.name][0]
+                            idx = self._resolve_physical_index(node)
                             if node.init == "all":
                                 self._apply_single_qubit_gate(H_matrix, idx)
                             elif node.init:
                                 self._apply_single_qubit_gate(X_matrix, idx)
                         elif isinstance(node, Qint):
-                            indices = self.var_to_indices[node.name]
+                            indices = self._resolve_physical_indices(node)
                             if node.init == "all":
                                 for idx in indices:
                                     self._apply_single_qubit_gate(H_matrix, idx)
@@ -105,16 +131,16 @@ class QuantumSimulator:
                         self.active_controls.pop()
 
                 elif isinstance(node, QIntAdd):
-                    self._apply_qint_addition(node.target.name, node.value)
+                    self._apply_qint_addition(node.target, node.value)
 
                 elif isinstance(node, QFT):
-                    self._apply_qft(node.target.name, inverse=False)
+                    self._apply_qft(node.target, inverse=False)
 
                 elif isinstance(node, QFTInverse):
-                    self._apply_qft(node.target.name, inverse=True)
+                    self._apply_qft(node.target, inverse=True)
 
                 elif isinstance(node, QModExp):
-                    self._apply_qmod_exp(node.target.name, node.exponent.name, node.base, node.modulus)
+                    self._apply_qmod_exp(node.target, node.exponent, node.base, node.modulus)
 
                 elif isinstance(node, For):
                     execute_nodes(node.body)
@@ -164,7 +190,7 @@ class QuantumSimulator:
                         execute_nodes([inv_node])
 
                 elif isinstance(node, Measure):
-                    indices = self.var_to_indices[node.target.name]
+                    indices = self._resolve_physical_indices(node.target)
                     if len(indices) == 1:
                         # Measure a single qbool
                         measurement_results[node.dest_var.name] = self._measure_qubit(indices[0])
@@ -181,23 +207,40 @@ class QuantumSimulator:
         return measurement_results
 
     def _resolve_physical_index(self, ref: QubitReference) -> int:
-        indices = self.var_to_indices[ref.name]
-        if ref.bit_idx is None:
+        if isinstance(ref, QintBitRef):
+            parent = getattr(ref, "parent", ref.name)
+            key = parent if isinstance(parent, str) else id(parent)
+            indices = self.var_to_indices[key]
+            return indices[ref.bit_idx]
+        else:
+            key = ref if isinstance(ref, str) else id(ref)
+            indices = self.var_to_indices[key]
             return indices[0]
-        return indices[ref.bit_idx]
 
     def _resolve_physical_indices(self, target: Union[QubitReference, Qint], mask: int = None) -> List[int]:
-        if isinstance(target, QubitReference):
-            indices = self.var_to_indices[target.name]
-            if target.bit_idx is None:
-                return [indices[0]]
+        if isinstance(target, QintBitRef):
+            parent = getattr(target, "parent", target.name)
+            key = parent if isinstance(parent, str) else id(parent)
+            indices = self.var_to_indices[key]
             return [indices[target.bit_idx]]
-        else:
-            indices = self.var_to_indices[target.name]
+        elif isinstance(target, (Qbool, Qint)):
+            indices = self.var_to_indices[id(target)]
+            if isinstance(target, Qbool):
+                return indices
             if mask is None:
                 return indices
             selected = []
             for i in range(target.size):
+                if (mask >> i) & 1:
+                    selected.append(indices[i])
+            return selected
+        else:
+            name = getattr(target, "name", target)
+            indices = self.var_to_indices[name]
+            if mask is None:
+                return indices
+            selected = []
+            for i in range(len(indices)):
                 if (mask >> i) & 1:
                     selected.append(indices[i])
             return selected
@@ -242,8 +285,9 @@ class QuantumSimulator:
         finally:
             self.active_controls.pop()
 
-    def _apply_qint_addition(self, target_name: str, value: int) -> None:
-        indices = self.var_to_indices[target_name]
+    def _apply_qint_addition(self, target: Union[str, Qint], value: int) -> None:
+        key = target if isinstance(target, str) else id(target)
+        indices = self.var_to_indices[key]
         n = len(indices)
 
         def op(tensor, rel_indices, n_qubits):
@@ -289,8 +333,9 @@ class QuantumSimulator:
         self.state = reshaped.flatten(order='F')
         return bool(outcome)
 
-    def _apply_qft(self, target_name: str, inverse: bool) -> None:
-        indices = self.var_to_indices[target_name]
+    def _apply_qft(self, target: Union[str, Qint], inverse: bool) -> None:
+        key = target if isinstance(target, str) else id(target)
+        indices = self.var_to_indices[key]
         n = len(indices)
 
         def op(tensor, rel_indices, n_qubits):
@@ -312,9 +357,11 @@ class QuantumSimulator:
 
         self._apply_on_slice(indices, op)
 
-    def _apply_qmod_exp(self, target_name: str, exponent_name: str, base: int, modulus: int) -> None:
-        indices_y = self.var_to_indices[target_name]
-        indices_x = self.var_to_indices[exponent_name]
+    def _apply_qmod_exp(self, target: Union[str, Qint], exponent: Union[str, Qint], base: int, modulus: int) -> None:
+        key_y = target if isinstance(target, str) else id(target)
+        key_x = exponent if isinstance(exponent, str) else id(exponent)
+        indices_y = self.var_to_indices[key_y]
+        indices_x = self.var_to_indices[key_x]
 
         n_y = len(indices_y)
         n_x = len(indices_x)

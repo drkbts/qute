@@ -263,7 +263,7 @@ class Parser:
             if not isinstance(reg, Qint):
                 raise ParserError(f"Cannot index non-register type {type(reg)}", name_token)
 
-            return QintBitRef(reg.name, int(idx_token.value))
+            return QintBitRef(reg, int(idx_token.value))
 
         return reg
 

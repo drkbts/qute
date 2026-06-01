@@ -25,14 +25,75 @@ from simulator import (  # noqa: F401
     QuantumSimulator
 )
 
+
+class CompiledProgram:
+    """A wrapper for compiled Qute programs that can be run with .run()"""
+    def __init__(self, program: Program):
+        self.program = program
+
+    def run(self) -> dict:
+        sim = QuantumSimulator()
+        outcomes = sim.run(self.program)
+        print("==================================================")
+        print("🎉 Simulation Successful! Outcomes:")
+        print("==================================================")
+        for key, val in outcomes.items():
+            print(f"  {key} = {val}")
+        print("==================================================")
+        return outcomes
+
+    def draw(self) -> str:
+        """Returns a beautiful ASCII art drawing of the quantum circuit."""
+        from visualizer import CircuitVisualizer
+        return CircuitVisualizer.draw(self.program)
+
+    def to_mermaid(self) -> str:
+        """Returns a Markdown-compatible Mermaid flowchart representing the circuit."""
+        from visualizer import CircuitVisualizer
+        return CircuitVisualizer.to_mermaid(self.program)
+
+
+class QuteCompiler:
+    """The public Qute Compiler entrypoint for standalone Qute files."""
+    def __init__(self):
+        self.compiled_program = None
+
+    def compile(self, path: str) -> CompiledProgram:
+        import os
+        from lexer import Lexer
+        from parser import Parser
+        from passes import LinearTypeChecker, GateOptimizer
+
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"File not found: {path}")
+
+        with open(path, "r", encoding="utf-8") as f:
+            source = f.read()
+
+        lexer = Lexer(source)
+        parser = Parser(lexer.tokens)
+        prog = parser.parse_program()
+
+        # Perform linear type-checking
+        LinearTypeChecker().check(prog)
+
+        # Perform gate optimization
+        GateOptimizer().optimize(prog)
+
+        self.compiled_program = CompiledProgram(prog)
+        return self.compiled_program
+
+
 __all__ = [
     'ASTNode', 'QubitReference', 'Qbool', 'QintBitRef', 'Qint', 'ClassicalVariable',
     'Cbool', 'Cint', 'QInt', 'Gate', 'Hadamard', 'XGate', 'CNOT', 'QIntAdd', 'Measure', 'Program',
     'QFT', 'QFTInverse', 'QModExp', 'Uncompute', 'Ifq', 'ifq', 'Negate', 'Scope', 'scope', 'ALL',
     'For', 'forq',
     'LinearTypeError', 'LinearTypeChecker', 'GateOptimizer',
-    'QuantumSimulator'
+    'QuantumSimulator',
+    'CompiledProgram', 'QuteCompiler', 'CircuitVisualizer'
 ]
+
 
 # =====================================================================
 # High-Level Verification & Demonstrations

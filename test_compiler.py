@@ -563,6 +563,67 @@ class TestQute(unittest.TestCase):
         sim_inv = QuantumSimulator()
         sim_inv.run(prog_inv)
 
+    def test_robustness_scoping_recycling_and_optimization(self):
+        # 1. Sibling scope redeclarations (quantum and classical)
+        # Declares a local Qbool 't' and Cbool 'c' in scope1, then redeclares 't' and 'c' in scope2
+        prog_sibling = Program([
+            scope([
+                t1 := Qbool("t"),
+                c1 := Cbool("c"),
+                Hadamard(t1)
+            ]),
+            scope([
+                t2 := Qbool("t"),
+                c2 := Cbool("c"),
+                XGate(t2)
+            ])
+        ])
+        # This must type-check and simulate perfectly without redefinition errors!
+        LinearTypeChecker().check(prog_sibling)
+        QuantumSimulator().run(prog_sibling)
+
+        # 2. Local variable declarations inside unrolled loops (redefinition and qubit recycling)
+        # Declares 'temp' inside a loop. The loop runs 5 times.
+        # Without recycling, this would consume 5 physical qubits.
+        # With recycling, since 'temp' is uncomputed/freed at the end of each iteration (since it's a scope/For body),
+        # it should reuse the same physical qubit, keeping the simulator qubit count to 1!
+        prog_loop = Program([
+            forq(range(5), lambda i: [
+                scope([
+                    temp := Qbool(),
+                    Hadamard(temp)
+                ])
+            ])
+        ])
+        LinearTypeChecker().check(prog_loop)
+        
+        sim_loop = QuantumSimulator()
+        sim_loop.run(prog_loop)
+        # The maximum number of simultaneously active qubits is 1, so num_qubits must be exactly 1!
+        self.assertEqual(sim_loop.num_qubits, 1)
+
+        # 3. Recursive gate optimization
+        # Nested scopes with redundant gates must be optimized!
+        prog_opt = Program([
+            scope([
+                t_opt := Qbool("t"),
+                Hadamard(t_opt),
+                Hadamard(t_opt) # nested redundancy!
+            ])
+        ])
+        optimized = GateOptimizer.optimize(prog_opt)
+        # Inside the scope body, Hadamard(t_opt) and Hadamard(t_opt) should have been canceled!
+        scope_node = optimized.body[0]
+        # The body of the scope should now only contain the Qbool declaration node and no Hadamard gates!
+        self.assertEqual(len(scope_node.body), 1)
+        self.assertIsInstance(scope_node.body[0], Qbool)
+
+        # 4. Visualizer duplicate name handling
+        from visualizer import CircuitVisualizer
+        # Generate circuit text diagram. It must not crash!
+        ascii_art = CircuitVisualizer.draw(prog_sibling)
+        self.assertIsNotNone(ascii_art)
+
 
 if __name__ == "__main__":
     unittest.main()
