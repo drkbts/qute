@@ -6,7 +6,8 @@ from typing import List, Dict, Union, Tuple
 import numpy as np
 from language import (
     Qbool, Qint, QintBitRef, ClassicalVariable, Hadamard, XGate, CNOT,
-    QIntAdd, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For
+    QIntAdd, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For,
+    YGate, ZGate, PhaseGate, SwapGate
 )
 from passes import get_inverse
 
@@ -79,6 +80,8 @@ class QuantumSimulator:
         # Reference gate matrices
         H_matrix = np.array([[1, 1], [1, -1]], dtype=np.complex128) / np.sqrt(2)
         X_matrix = np.array([[0, 1], [1, 0]], dtype=np.complex128)
+        Y_matrix = np.array([[0, -1j], [1j, 0]], dtype=np.complex128)
+        Z_matrix = np.array([[1, 0], [0, -1]], dtype=np.complex128)
 
         # 2. Sequential instruction execution
         def execute_nodes(nodes):
@@ -112,6 +115,25 @@ class QuantumSimulator:
                 elif isinstance(node, XGate):
                     for idx in self._resolve_physical_indices(node.target, node.mask):
                         self._apply_single_qubit_gate(X_matrix, idx)
+
+                elif isinstance(node, YGate):
+                    for idx in self._resolve_physical_indices(node.target, node.mask):
+                        self._apply_single_qubit_gate(Y_matrix, idx)
+
+                elif isinstance(node, ZGate):
+                    for idx in self._resolve_physical_indices(node.target, node.mask):
+                        self._apply_single_qubit_gate(Z_matrix, idx)
+
+                elif isinstance(node, PhaseGate):
+                    phase_matrix = np.array([[1, 0], [0, np.exp(1j * node.phi)]], dtype=np.complex128)
+                    for idx in self._resolve_physical_indices(node.target, node.mask):
+                        self._apply_single_qubit_gate(phase_matrix, idx)
+
+                elif isinstance(node, SwapGate):
+                    idx1 = self._resolve_physical_indices(node.q1)
+                    idx2 = self._resolve_physical_indices(node.q2)
+                    for i1, i2 in zip(idx1, idx2):
+                        self._apply_swap(i1, i2)
 
                 elif isinstance(node, CNOT):
                     ctrl_idx = self._resolve_physical_index(node.control)
@@ -284,6 +306,14 @@ class QuantumSimulator:
             self._apply_single_qubit_gate(X_matrix, tgt_idx)
         finally:
             self.active_controls.pop()
+
+    def _apply_swap(self, idx1: int, idx2: int) -> None:
+        def op(tensor, rel_indices, n_qubits):
+            rel_i1 = rel_indices[0]
+            rel_i2 = rel_indices[1]
+            return np.swapaxes(tensor, rel_i1, rel_i2)
+
+        self._apply_on_slice([idx1, idx2], op)
 
     def _apply_qint_addition(self, target: Union[str, Qint], value: int) -> None:
         key = target if isinstance(target, str) else id(target)

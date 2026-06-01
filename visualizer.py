@@ -6,7 +6,8 @@ representing the quantum circuit layout of a parsed Program AST.
 from typing import List, Dict, Tuple, Union
 from language import (
     Program, Qbool, Qint, QintBitRef, Hadamard, XGate, CNOT, Ifq, Scope, Measure,
-    QFT, QFTInverse, QModExp, For, QubitReference
+    QFT, QFTInverse, QModExp, For, QubitReference,
+    YGate, ZGate, PhaseGate, SwapGate
 )
 
 class CircuitMoment:
@@ -117,6 +118,19 @@ class CircuitVisualizer:
                 elif isinstance(node, XGate):
                     targets = get_target_wires(node.target)
                     add_operation("X", targets)
+                elif isinstance(node, YGate):
+                    targets = get_target_wires(node.target)
+                    add_operation("Y", targets)
+                elif isinstance(node, ZGate):
+                    targets = get_target_wires(node.target)
+                    add_operation("Z", targets)
+                elif isinstance(node, PhaseGate):
+                    targets = get_target_wires(node.target)
+                    add_operation("P", targets)
+                elif isinstance(node, SwapGate):
+                    tgts1 = get_target_wires(node.q1)
+                    tgts2 = get_target_wires(node.q2)
+                    add_operation("x", tgts1 + tgts2)
                 elif isinstance(node, CNOT):
                     ctrls = get_target_wires(node.control)
                     tgts = get_target_wires(node.target)
@@ -185,8 +199,10 @@ class CircuitVisualizer:
                         segment = "───●───"
                     elif op == "M":
                         segment = "──[M]──"
-                    elif op in ("H", "X"):
+                    elif op in ("H", "X", "Y", "Z", "P"):
                         segment = f"──[{op}]──"
+                    elif op == "x":
+                        segment = "───x───"
                     else:
                         # Large multi-qubit box label (truncate if too long)
                         label = op[:5]
@@ -260,6 +276,7 @@ class CircuitVisualizer:
         for m_idx, m in enumerate(moments):
             # Capture active control / target pairs to draw vertical link lines at end of moment
             vert_links: List[Tuple[str, str]] = []
+            moment_nodes: Dict[str, str] = {}
 
             for w_idx, w in enumerate(wires):
                 current_id = wire_nodes[w]
@@ -270,6 +287,8 @@ class CircuitVisualizer:
                     op, ctrls, tgts = m.operations[w]
                     if op == "●":
                         mermaid_lines.append(f'    {next_id}(("●")):::ctrl')
+                    elif op == "x":
+                        mermaid_lines.append(f'    {next_id}(("x")):::ctrl')
                     elif op == "M":
                         mermaid_lines.append(f'    {next_id}["M"]:::meas')
                     else:
@@ -278,12 +297,7 @@ class CircuitVisualizer:
                     # Connect sequentially along the wire
                     mermaid_lines.append(f"    {current_id} --> {next_id}")
                     wire_nodes[w] = next_id
-
-                    # Record links to target or controls
-                    if op != "●":
-                        for c in ctrls:
-                            if c in wire_nodes:
-                                vert_links.append((wire_nodes[c], next_id))
+                    moment_nodes[w] = next_id
                 else:
                     # Draw a transparent wire connector segment if no gate is present in this moment
                     node_counter += 1
@@ -291,6 +305,22 @@ class CircuitVisualizer:
                     mermaid_lines.append(f'    {next_id}[" "]:::wire')
                     mermaid_lines.append(f"    {current_id} --> {next_id}")
                     wire_nodes[w] = next_id
+                    moment_nodes[w] = next_id
+
+            # Now add vertical links using the newly completed moment_nodes
+            for w in wires:
+                if w in m.operations:
+                    op, ctrls, tgts = m.operations[w]
+                    next_id = moment_nodes[w]
+                    if op != "●":
+                        for c in ctrls:
+                            if c in moment_nodes:
+                                vert_links.append((moment_nodes[c], next_id))
+                        if op == "x":
+                            for t in tgts:
+                                if t != w and wires.index(t) > wires.index(w):
+                                    if t in moment_nodes:
+                                        vert_links.append((next_id, moment_nodes[t]))
 
             # Draw vertical link lines representing entanglement / control paths
             for src, dst in vert_links:

@@ -5,7 +5,8 @@ from typing import List, Dict, Union
 from language import (
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
     Cbool, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
-    QFT, QFTInverse, QModExp, Ifq, Scope, For
+    QFT, QFTInverse, QModExp, Ifq, Scope, For,
+    YGate, ZGate, PhaseGate, SwapGate
 )
 
 
@@ -19,6 +20,14 @@ def get_inverse(node: ASTNode) -> ASTNode:
         return Hadamard(node.target, node.mask)
     elif isinstance(node, XGate):
         return XGate(node.target, node.mask)
+    elif isinstance(node, YGate):
+        return YGate(node.target, node.mask)
+    elif isinstance(node, ZGate):
+        return ZGate(node.target, node.mask)
+    elif isinstance(node, PhaseGate):
+        return PhaseGate(node.target, -node.phi, node.mask)
+    elif isinstance(node, SwapGate):
+        return SwapGate(node.q1, node.q2)
     elif isinstance(node, CNOT):
         return CNOT(node.control, node.target)
     elif isinstance(node, QIntAdd):
@@ -123,7 +132,7 @@ class LinearTypeChecker:
                 raise LinearTypeError(f"Redefinition error: Variable '{node.name}' already declared.")
             self.active_vars[node.name] = node.size
 
-        elif isinstance(node, Hadamard) or isinstance(node, XGate):
+        elif isinstance(node, (Hadamard, XGate, YGate, ZGate, PhaseGate)):
             self._assert_active(node.target.name)
             v_type = self.active_vars[node.target.name]
 
@@ -180,6 +189,39 @@ class LinearTypeChecker:
                     raise LinearTypeError(
                         f"Linear safety violation: CNOT control and target cannot be the same physical qubit "
                         f"'{node.control}'."
+                    )
+
+        elif isinstance(node, SwapGate):
+            self._assert_active(node.q1.name)
+            self._assert_active(node.q2.name)
+
+            q1_type = self.active_vars[node.q1.name]
+            q2_type = self.active_vars[node.q2.name]
+
+            # Enforce single vs register indexing bounds
+            if q1_type == "qbool" and isinstance(node.q1, QintBitRef):
+                raise LinearTypeError(f"Type error: Cannot index q1 qbool '{node.q1.name}'.")
+            if q2_type == "qbool" and isinstance(node.q2, QintBitRef):
+                raise LinearTypeError(f"Type error: Cannot index q2 qbool '{node.q2.name}'.")
+
+            # Calculate size for comparison
+            size1 = 1 if (isinstance(node.q1, QintBitRef) or q1_type == "qbool") else q1_type
+            size2 = 1 if (isinstance(node.q2, QintBitRef) or q2_type == "qbool") else q2_type
+
+            if size1 != size2:
+                raise LinearTypeError(
+                    f"Type mismatch: SwapGate operands must have the same size, "
+                    f"got {size1} vs {size2}."
+                )
+
+            # Prevent swapping a qubit with itself
+            if node.q1.name == node.q2.name:
+                bit1 = getattr(node.q1, "bit_idx", None)
+                bit2 = getattr(node.q2, "bit_idx", None)
+                if bit1 == bit2:
+                    raise LinearTypeError(
+                        f"Linear safety violation: SwapGate operands cannot be the same physical qubit/register "
+                        f"'{node.q1}'."
                     )
 
         elif isinstance(node, QIntAdd):
@@ -366,6 +408,46 @@ def optimize_list(nodes: List[ASTNode]) -> List[ASTNode]:
                 optimized_body.pop()
                 target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
                 print(f"⚡ Optimizer: Canceled consecutive X gates on '{target_str}'")
+                continue
+
+        # YGate cancellation: Y . Y = I
+        if isinstance(node, YGate) and isinstance(prev, YGate):
+            if is_same_target(node.target, prev.target) and node.mask == prev.mask:
+                optimized_body.pop()
+                target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
+                print(f"⚡ Optimizer: Canceled consecutive Y gates on '{target_str}'")
+                continue
+
+        # ZGate cancellation: Z . Z = I
+        if isinstance(node, ZGate) and isinstance(prev, ZGate):
+            if is_same_target(node.target, prev.target) and node.mask == prev.mask:
+                optimized_body.pop()
+                target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
+                print(f"⚡ Optimizer: Canceled consecutive Z gates on '{target_str}'")
+                continue
+
+        # PhaseGate merging and cancellation
+        if isinstance(node, PhaseGate) and isinstance(prev, PhaseGate):
+            if is_same_target(node.target, prev.target) and node.mask == prev.mask:
+                optimized_body.pop()
+                new_phi = prev.phi + node.phi
+                if abs(new_phi) < 1e-9:
+                    target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
+                    print(f"⚡ Optimizer: Canceled consecutive Phase gates on '{target_str}' (total rotation angle ~ 0)")
+                else:
+                    merged_node = PhaseGate(node.target, new_phi, node.mask)
+                    optimized_body.append(merged_node)
+                    target_str = f"{node.target}" if node.mask is None else f"{node.target} with mask {bin(node.mask)}"
+                    print(f"⚡ Optimizer: Merged consecutive Phase gates on '{target_str}' into a single PhaseGate of angle {new_phi}")
+                continue
+
+        # SwapGate cancellation: SWAP . SWAP = I
+        if isinstance(node, SwapGate) and isinstance(prev, SwapGate):
+            match1 = (is_same_target(node.q1, prev.q1) and is_same_target(node.q2, prev.q2))
+            match2 = (is_same_target(node.q1, prev.q2) and is_same_target(node.q2, prev.q1))
+            if match1 or match2:
+                optimized_body.pop()
+                print(f"⚡ Optimizer: Canceled consecutive SWAP gates between '{node.q1}' and '{node.q2}'")
                 continue
 
         optimized_body.append(node)

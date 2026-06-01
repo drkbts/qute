@@ -12,7 +12,8 @@ This file acts as a facade re-exporting modules from:
 from language import (  # noqa: F401
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
     Cbool, Cint, QInt, Gate, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
-    QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate, Scope, scope, ALL, For, forq
+    QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate, Scope, scope, ALL, For, forq,
+    YGate, ZGate, PhaseGate, SwapGate
 )
 
 # Re-export compiler passes
@@ -88,7 +89,7 @@ __all__ = [
     'ASTNode', 'QubitReference', 'Qbool', 'QintBitRef', 'Qint', 'ClassicalVariable',
     'Cbool', 'Cint', 'QInt', 'Gate', 'Hadamard', 'XGate', 'CNOT', 'QIntAdd', 'Measure', 'Program',
     'QFT', 'QFTInverse', 'QModExp', 'Uncompute', 'Ifq', 'ifq', 'Negate', 'Scope', 'scope', 'ALL',
-    'For', 'forq',
+    'For', 'forq', 'YGate', 'ZGate', 'PhaseGate', 'SwapGate',
     'LinearTypeError', 'LinearTypeChecker', 'GateOptimizer',
     'QuantumSimulator',
     'CompiledProgram', 'QuteCompiler', 'CircuitVisualizer'

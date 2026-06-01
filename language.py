@@ -218,6 +218,100 @@ class Negate(XGate):
         return f"Negate({target_str})"
 
 
+class YGate(Gate):
+    """Pauli-Y Gate."""
+    def __init__(self, target: Union[QubitReference, Qint], mask: Optional[int] = None):
+        if not isinstance(target, (QubitReference, Qint)):
+            raise TypeError(f"YGate target must be a QubitReference or Qint, got {type(target)}.")
+        self.target = target
+        self.mask = mask
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        if isinstance(self.target, QubitReference):
+            return [((self.target.name, self.target.bit_idx), "mutable")]
+        else:
+            return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        target_str = self.target.name if isinstance(self.target, Qint) else str(self.target)
+        if self.mask is not None:
+            return f"YGate({target_str}, mask={bin(self.mask)})"
+        return f"YGate({target_str})"
+
+
+class ZGate(Gate):
+    """Pauli-Z Gate."""
+    def __init__(self, target: Union[QubitReference, Qint], mask: Optional[int] = None):
+        if not isinstance(target, (QubitReference, Qint)):
+            raise TypeError(f"ZGate target must be a QubitReference or Qint, got {type(target)}.")
+        self.target = target
+        self.mask = mask
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        if isinstance(self.target, QubitReference):
+            return [((self.target.name, self.target.bit_idx), "mutable")]
+        else:
+            return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        target_str = self.target.name if isinstance(self.target, Qint) else str(self.target)
+        if self.mask is not None:
+            return f"ZGate({target_str}, mask={bin(self.mask)})"
+        return f"ZGate({target_str})"
+
+
+class PhaseGate(Gate):
+    """Phase Shift Gate (P(phi))."""
+    def __init__(self, target: Union[QubitReference, Qint], phi: float, mask: Optional[int] = None):
+        if not isinstance(target, (QubitReference, Qint)):
+            raise TypeError(f"PhaseGate target must be a QubitReference or Qint, got {type(target)}.")
+        self.target = target
+        self.phi = float(phi)
+        self.mask = mask
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        if isinstance(self.target, QubitReference):
+            return [((self.target.name, self.target.bit_idx), "mutable")]
+        else:
+            return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+
+    def __repr__(self) -> str:
+        target_str = self.target.name if isinstance(self.target, Qint) else str(self.target)
+        if self.mask is not None:
+            return f"PhaseGate({target_str}, phi={self.phi}, mask={bin(self.mask)})"
+        return f"PhaseGate({target_str}, phi={self.phi})"
+
+
+class SwapGate(Gate):
+    """Swap Gate (SWAP)."""
+    def __init__(self, q1: Union[QubitReference, Qint], q2: Union[QubitReference, Qint]):
+        if not isinstance(q1, (QubitReference, Qint)):
+            raise TypeError(f"SwapGate q1 must be a QubitReference or Qint, got {type(q1)}.")
+        if not isinstance(q2, (QubitReference, Qint)):
+            raise TypeError(f"SwapGate q2 must be a QubitReference or Qint, got {type(q2)}.")
+        self.q1 = q1
+        self.q2 = q2
+
+    def get_access_modes(self) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+        modes = []
+        if isinstance(self.q1, QubitReference):
+            modes.append(((self.q1.name, self.q1.bit_idx), "mutable"))
+        else:
+            modes.extend([((self.q1.name, i), "mutable") for i in range(self.q1.size)])
+
+        if isinstance(self.q2, QubitReference):
+            modes.append(((self.q2.name, self.q2.bit_idx), "mutable"))
+        else:
+            modes.extend([((self.q2.name, i), "mutable") for i in range(self.q2.size)])
+        return modes
+
+    def __repr__(self) -> str:
+        q1_str = self.q1.name if isinstance(self.q1, Qint) else str(self.q1)
+        q2_str = self.q2.name if isinstance(self.q2, Qint) else str(self.q2)
+        return f"SwapGate({q1_str}, {q2_str})"
+
+
+
 class Scope(ASTNode):
     """
     An implicit uncompute scope.

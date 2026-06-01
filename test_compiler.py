@@ -2,7 +2,8 @@ import unittest
 from compiler import (
     QInt, Qbool, Qint, QintBitRef, Cbool, Cint, Hadamard, XGate, CNOT, Measure,
     Program, LinearTypeChecker, LinearTypeError, GateOptimizer, QuantumSimulator,
-    QFT, QFTInverse, Uncompute, Ifq, ifq, Negate, scope, ALL, For, forq
+    QFT, QFTInverse, Uncompute, Ifq, ifq, Negate, scope, ALL, For, forq,
+    YGate, ZGate, PhaseGate, SwapGate
 )
 
 
@@ -623,6 +624,132 @@ class TestQute(unittest.TestCase):
         # Generate circuit text diagram. It must not crash!
         ascii_art = CircuitVisualizer.draw(prog_sibling)
         self.assertIsNotNone(ascii_art)
+
+    def test_proposed_gates_features(self):
+        import numpy as np
+        # 1. Representation checks
+        q1 = Qbool("q1")
+        q2 = Qbool("q2")
+        self.assertEqual(str(YGate(q1)), "YGate(q1)")
+        self.assertEqual(str(ZGate(q1)), "ZGate(q1)")
+        self.assertEqual(str(PhaseGate(q1, phi=1.57)), "PhaseGate(q1, phi=1.57)")
+        self.assertEqual(str(SwapGate(q1, q2)), "SwapGate(q1, q2)")
+
+        # 2. Type Checker Error for self-swap
+        prog_self_swap = Program([
+            a := Qbool("a"),
+            c := Cbool("c"),
+            SwapGate(a, a), # Error: swapping qubit with itself
+            Measure(a, c)
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_self_swap)
+        self.assertIn("Linear safety violation", str(ctx.exception))
+
+        # 3. Type Checker Error for size mismatch
+        x = QInt[3]("x")
+        prog_size_mismatch = Program([
+            a_decl := Qbool("a"),
+            x_decl := QInt[3]("x"),
+            c_a := Cbool("c_a"),
+            c_x := Cint("c_x"),
+            SwapGate(a_decl, x_decl), # Size 1 vs Size 3 mismatch!
+            Measure(a_decl, c_a),
+            Measure(x_decl, c_x)
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_size_mismatch)
+        self.assertIn("SwapGate operands must have the same size", str(ctx.exception))
+
+        # 4. Simulation: Pauli Y, Z, and Phase Gates
+        # Z gate changes |+> to |->
+        prog_z = Program([
+            a_z := Qbool("a"),
+            c_z := Cbool("c"),
+            Hadamard(a_z),
+            ZGate(a_z),
+            Hadamard(a_z), # maps |-> back to |1> (True)
+            Measure(a_z, c_z)
+        ])
+        LinearTypeChecker().check(prog_z)
+        out_z = QuantumSimulator().run(prog_z)
+        self.assertTrue(out_z["c"])
+
+        # Y gate maps |0> to i|1>, which measures to 1 (True)
+        prog_y = Program([
+            a_y := Qbool("a"),
+            c_y := Cbool("c"),
+            YGate(a_y),
+            Measure(a_y, c_y)
+        ])
+        LinearTypeChecker().check(prog_y)
+        out_y = QuantumSimulator().run(prog_y)
+        self.assertTrue(out_y["c"])
+
+        # SwapGate simulation
+        prog_swap = Program([
+            s1 := Qbool("s1"),
+            s2 := Qbool("s2"),
+            c1 := Cbool("c1"),
+            c2 := Cbool("c2"),
+            XGate(s1), # s1 = |1>
+            SwapGate(s1, s2), # s1 <-> s2: s1=|0>, s2=|1>
+            Measure(s1, c1),
+            Measure(s2, c2)
+        ])
+        LinearTypeChecker().check(prog_swap)
+        out_swap = QuantumSimulator().run(prog_swap)
+        self.assertFalse(out_swap["c1"])
+        self.assertTrue(out_swap["c2"])
+
+        # 5. Gate Optimizer Merging and Cancellation
+        prog_swap_opt = Program([
+            sa := Qbool("sa"),
+            sb := Qbool("sb"),
+            ca := Cbool("ca"),
+            cb := Cbool("cb"),
+            SwapGate(sa, sb), SwapGate(sa, sb), # Cancels out
+            Measure(sa, ca),
+            Measure(sb, cb)
+        ])
+        optimized_swap = GateOptimizer.optimize(prog_swap_opt)
+        self.assertEqual(len(optimized_swap.body), 6)
+
+        # Phase merging test
+        prog_phase_opt = Program([
+            pa := Qbool("pa"),
+            ca := Cbool("ca"),
+            PhaseGate(pa, np.pi/4),
+            PhaseGate(pa, np.pi/4), # Merges into PhaseGate(pa, pi/2)
+            Measure(pa, ca)
+        ])
+        optimized_phase = GateOptimizer.optimize(prog_phase_opt)
+        self.assertEqual(len(optimized_phase.body), 4)
+        phase_node = [node for node in optimized_phase.body if isinstance(node, PhaseGate)][0]
+        self.assertAlmostEqual(phase_node.phi, np.pi/2)
+
+        # 6. Visualizer ASCII and Mermaid output tests
+        prog_viz = Program([
+            v1 := Qbool("v1"),
+            v2 := Qbool("v2"),
+            cv1 := Cbool("cv1"),
+            cv2 := Cbool("cv2"),
+            YGate(v1),
+            ZGate(v1),
+            PhaseGate(v2, np.pi/2),
+            SwapGate(v1, v2),
+            Measure(v1, cv1),
+            Measure(v2, cv2)
+        ])
+        LinearTypeChecker().check(prog_viz)
+        from visualizer import CircuitVisualizer
+        ascii_art = CircuitVisualizer.draw(prog_viz)
+        mermaid_flow = CircuitVisualizer.to_mermaid(prog_viz)
+        self.assertIn("[Y]", ascii_art)
+        self.assertIn("[Z]", ascii_art)
+        self.assertIn("[P]", ascii_art)
+        self.assertIn("───x───", ascii_art)
+        self.assertIn('node_5(("x")):::ctrl', mermaid_flow)
 
 
 if __name__ == "__main__":
