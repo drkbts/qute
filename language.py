@@ -718,3 +718,93 @@ class Program(ASTNode):
 
     def __repr__(self) -> str:
         return "Program([\n  " + ",\n  ".join(map(repr, self.body)) + "\n])"
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("Qute Language AST Structure Demonstration")
+    print("=" * 70)
+
+    # 1. Variable Declarations
+    print("\n1. Quantum and Classical Variable Declarations:")
+    # Using explicit names for AST demo printouts
+    q_bool = Qbool("q_bool")
+    q_reg = QInt[3]("q_reg", init=5)
+    c_bool = Cbool("c_bool")
+    c_int = Cint("c_int")
+    
+    print(f"  {q_bool!r}")
+    print(f"  {q_reg!r}")
+    print(f"  {c_bool!r}")
+    print(f"  {c_int!r}")
+
+    # 2. Gate Operations
+    print("\n2. Quantum Gate Node Representations:")
+    h_gate = Hadamard(q_bool)
+    h_mask = Hadamard(q_reg, mask=0b011)
+    x_gate = XGate(q_reg)
+    y_gate = YGate(q_bool)
+    z_gate = ZGate(q_bool)
+    p_gate = PhaseGate(q_bool, phi=1.57)
+    cnot_gate = CNOT(q_reg[0], q_bool)
+    swap_gate = SwapGate(q_reg[0], q_reg[1])
+
+    print(f"  Hadamard on single qubit: {h_gate}")
+    print(f"  Hadamard on register with mask: {h_mask}")
+    print(f"  XGate on register: {x_gate}")
+    print(f"  YGate: {y_gate}")
+    print(f"  ZGate: {z_gate}")
+    print(f"  PhaseGate: {p_gate}")
+    print(f"  CNOT: {cnot_gate}")
+    print(f"  SwapGate: {swap_gate}")
+
+    # 3. Arithmetic Operations
+    print("\n3. High-Level Modular Arithmetic on Qint registers:")
+    add_op = q_reg + 3
+    mul_op = q_reg * 5
+    div_op = q_reg // 2
+    mod_op = q_reg % 3
+    mod_exp_op = q_reg.mod_exp(base=7, exponent=q_reg, modulus=15)
+
+    print(f"  Addition: {add_op}")
+    print(f"  Multiplication: {mul_op}")
+    print(f"  Floor Division: {div_op}")
+    print(f"  Modulo: {mod_op}")
+    print(f"  Modular Exponentiation: {mod_exp_op}")
+
+    # 4. Control Blocks and Scopes
+    print("\n4. Control Flow and Substructural Scopes:")
+    if_node = ifq(q_bool, then_body=[XGate(q_reg)], else_body=[Hadamard(q_reg)])
+    uncompute_node = Uncompute([
+        temp := Qbool("temp"),
+        Hadamard(temp),
+        CNOT(temp, q_bool)
+    ])
+    scope_node = scope([
+        scr := Qbool("scr"),
+        Hadamard(scr)
+    ])
+    loop_node = forq(range(2), lambda i: [
+        Hadamard(q_reg[i])
+    ])
+
+    print(f"  Ifq (quantum condition): {if_node}")
+    print(f"  Uncompute: {uncompute_node}")
+    print(f"  Scope: {scope_node}")
+    print(f"  For Loop (classical-controlled): {loop_node}")
+
+    # 5. Full Program Construction
+    print("\n5. Constructing a complete Qute Program AST:")
+    program = Program([
+        q_bool,
+        q_reg,
+        c_bool,
+        c_int,
+        Hadamard(q_bool),
+        CNOT(q_bool, q_reg[0]),
+        q_reg + 2,
+        Measure(q_bool, c_bool),
+        Measure(q_reg, c_int)
+    ])
+    print(program)
+    print("=" * 70)
