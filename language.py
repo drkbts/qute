@@ -1,5 +1,12 @@
-"""
-Language and AST node definitions for Qute.
+"""Qute Language and AST Definitions.
+
+This module defines the Abstract Syntax Tree (AST) nodes, variables, quantum gates,
+control flow blocks, and arithmetic operations that comprise the Qute quantum
+programming language DSL. These AST constructs are processed by the compiler passes,
+statically validated by the linear type checker, and executed by the quantum simulator.
+
+Author: Qute Developer Team
+License: MIT License
 """
 
 import inspect

@@ -99,3 +99,20 @@ class Cbool(ClassicalVariable):
     """
     pass
 ```
+
+### 4. Module Headers
+
+Every Python source file should start with a module-level docstring header containing a description, author information, and licensing metadata.
+
+#### Module Header Example
+
+```python
+"""Qute Module Title.
+
+Detailed explanation of the module's contents, overall responsibilities, and how
+it interacts with the rest of the compiler stack.
+
+Author: Qute Developer Team
+License: MIT License
+"""
+```
