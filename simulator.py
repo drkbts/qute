@@ -6,7 +6,7 @@ from typing import List, Dict, Union, Tuple
 import numpy as np
 from language import (
     Qbool, Qint, QintBitRef, ClassicalVariable, Hadamard, XGate, CNOT,
-    QIntAdd, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For,
+    QIntAdd, QIntMul, QIntDiv, QIntMod, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For,
     YGate, ZGate, PhaseGate, SwapGate
 )
 from passes import get_inverse
@@ -154,6 +154,15 @@ class QuantumSimulator:
 
                 elif isinstance(node, QIntAdd):
                     self._apply_qint_addition(node.target, node.value)
+
+                elif isinstance(node, QIntMul):
+                    self._apply_qint_multiplication(node.target, node.value)
+
+                elif isinstance(node, QIntDiv):
+                    self._apply_qint_division(node.target, node.value)
+
+                elif isinstance(node, QIntMod):
+                    self._apply_qint_modulo(node.target, node.value)
 
                 elif isinstance(node, QFT):
                     self._apply_qft(node.target, inverse=False)
@@ -333,6 +342,97 @@ class QuantumSimulator:
             return np.transpose(restored, inv_axes)
 
         self._apply_on_slice(indices, op)
+
+    def _apply_qint_multiplication(self, target: Union[str, Qint], value: int) -> None:
+        key = target if isinstance(target, str) else id(target)
+        indices = self.var_to_indices[key]
+        n = len(indices)
+        modulus = 2**n
+
+        def op(tensor, rel_indices, n_qubits):
+            target_axes = tuple(rel_indices)
+            other_axes = tuple(i for i in range(n_qubits) if i not in rel_indices)
+            new_axes = target_axes + other_axes
+
+            transposed = np.transpose(tensor, new_axes)
+            reshaped_transposed = transposed.reshape((modulus, 2**(n_qubits - n)), order='F')
+
+            # Compute permutation: x -> (x * value) % modulus
+            perm = [(i * value) % modulus for i in range(modulus)]
+
+            # Check if permutation is valid (bijective)
+            if len(set(perm)) != modulus:
+                raise ValueError(
+                    f"Simulation error: Multiplication by {value} is not invertible modulo {modulus} "
+                    f"(value must be coprime to the register size)."
+                )
+
+            new_reshaped = np.zeros_like(reshaped_transposed)
+            new_reshaped[perm, :] = reshaped_transposed[:, :]
+
+            restored = new_reshaped.reshape([2] * n_qubits, order='F')
+            inv_axes = np.argsort(new_axes)
+            return np.transpose(restored, inv_axes)
+
+        self._apply_on_slice(indices, op)
+
+    def _apply_qint_division(self, target: Union[str, Qint], value: int) -> None:
+        key = target if isinstance(target, str) else id(target)
+        indices = self.var_to_indices[key]
+        n = len(indices)
+        modulus = 2**n
+
+        def op(tensor, rel_indices, n_qubits):
+            target_axes = tuple(rel_indices)
+            other_axes = tuple(i for i in range(n_qubits) if i not in rel_indices)
+            new_axes = target_axes + other_axes
+
+            transposed = np.transpose(tensor, new_axes)
+            reshaped_transposed = transposed.reshape((modulus, 2**(n_qubits - n)), order='F')
+
+            new_reshaped = np.zeros_like(reshaped_transposed)
+            for i in range(modulus):
+                dest = (i // value) % modulus
+                new_reshaped[dest, :] += reshaped_transposed[i, :]
+
+            restored = new_reshaped.reshape([2] * n_qubits, order='F')
+            inv_axes = np.argsort(new_axes)
+            return np.transpose(restored, inv_axes)
+
+        self._apply_on_slice(indices, op)
+        # Re-normalize since division is non-unitary and changes probability amplitudes sum
+        norm = np.linalg.norm(self.state)
+        if norm > 0:
+            self.state /= norm
+
+    def _apply_qint_modulo(self, target: Union[str, Qint], value: int) -> None:
+        key = target if isinstance(target, str) else id(target)
+        indices = self.var_to_indices[key]
+        n = len(indices)
+        modulus = 2**n
+
+        def op(tensor, rel_indices, n_qubits):
+            target_axes = tuple(rel_indices)
+            other_axes = tuple(i for i in range(n_qubits) if i not in rel_indices)
+            new_axes = target_axes + other_axes
+
+            transposed = np.transpose(tensor, new_axes)
+            reshaped_transposed = transposed.reshape((modulus, 2**(n_qubits - n)), order='F')
+
+            new_reshaped = np.zeros_like(reshaped_transposed)
+            for i in range(modulus):
+                dest = (i % value) % modulus
+                new_reshaped[dest, :] += reshaped_transposed[i, :]
+
+            restored = new_reshaped.reshape([2] * n_qubits, order='F')
+            inv_axes = np.argsort(new_axes)
+            return np.transpose(restored, inv_axes)
+
+        self._apply_on_slice(indices, op)
+        # Re-normalize since modulo is non-unitary and changes probability amplitudes sum
+        norm = np.linalg.norm(self.state)
+        if norm > 0:
+            self.state /= norm
 
     def _measure_qubit(self, target_idx: int) -> bool:
         shape = [2] * self.num_qubits

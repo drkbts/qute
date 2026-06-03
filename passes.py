@@ -4,7 +4,7 @@ Compiler analysis and optimization passes for Qute.
 from typing import List, Dict, Union
 from language import (
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
-    Cbool, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
+    Cbool, Hadamard, XGate, CNOT, QIntAdd, QIntMul, QIntDiv, QIntMod, QIntArithmeticOp, Measure, Program,
     QFT, QFTInverse, QModExp, Ifq, Scope, For,
     YGate, ZGate, PhaseGate, SwapGate
 )
@@ -32,6 +32,21 @@ def get_inverse(node: ASTNode) -> ASTNode:
         return CNOT(node.control, node.target)
     elif isinstance(node, QIntAdd):
         return QIntAdd(node.target, -node.value)
+    elif isinstance(node, QIntMul):
+        modulus = 2 ** node.target.size
+        try:
+            inv_val = pow(node.value, -1, modulus)
+        except ValueError:
+            raise LinearTypeError(
+                f"Uncomputation error: value {node.value} is not coprime to modulus {modulus}, "
+                f"cannot mathematically invert modular multiplication."
+            )
+        return QIntMul(node.target, inv_val)
+    elif isinstance(node, (QIntDiv, QIntMod)):
+        raise LinearTypeError(
+            f"Uncomputation error: operation of type {type(node).__name__} is non-unitary "
+            f"and cannot be mathematically inverted."
+        )
     elif isinstance(node, QFT):
         return QFTInverse(node.target)
     elif isinstance(node, QFTInverse):
@@ -224,7 +239,7 @@ class LinearTypeChecker:
                         f"'{node.q1}'."
                     )
 
-        elif isinstance(node, QIntAdd):
+        elif isinstance(node, QIntArithmeticOp):
             self._assert_active(node.target.name)
             v_type = self.active_vars[node.target.name]
             if v_type == "qbool":

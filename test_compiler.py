@@ -751,6 +751,154 @@ class TestQute(unittest.TestCase):
         self.assertIn("───x───", ascii_art)
         self.assertIn('node_5(("x")):::ctrl', mermaid_flow)
 
+    def test_qint_multiplication(self):
+        # 1. Representation checks
+        x = QInt[3]("x")
+        self.assertEqual(str(x * 3), "x *= 3")
+
+        # 2. Type Checker Error for non-Qint
+        a = Qbool("a")
+        with self.assertRaises(TypeError):
+            _ = a * 3
+
+        # 3. Simulation correctness: |x> -> |(x * 3) mod 8>
+        # 3 is coprime to 8, so it's a bijection and unitary.
+        res = Cint()
+        prog = Program([
+            x_decl := QInt[3]("x"),
+            res_decl := Cint("res"),
+            XGate(x_decl, mask=0b010), # Initialize x to 2
+            x_decl * 3,                # x = 2 * 3 = 6
+            Measure(x_decl, res_decl)
+        ])
+        LinearTypeChecker().check(prog)
+        sim = QuantumSimulator()
+        outcomes = sim.run(prog)
+        self.assertEqual(outcomes["res"], 6)
+
+        # 4. Uncompute / inversion test: |x> -> |(x * 3) mod 8> -> uncompute
+        # 3 * 3 mod 8 = 1, so 3 is its own inverse mod 8.
+        prog_inv = Program([
+            x_decl2 := QInt[3]("x"),
+            res_decl2 := Cint("res"),
+            Uncompute([
+                t := QInt[3](),
+                XGate(t, mask=0b010), # t = 2
+                t * 3                 # t = 6
+            ]),
+            Measure(x_decl2, res_decl2) # x should remain |0> since t is local and uncomputed!
+        ])
+        LinearTypeChecker().check(prog_inv)
+        sim_inv = QuantumSimulator()
+        outcomes_inv = sim_inv.run(prog_inv)
+        self.assertEqual(outcomes_inv["res"], 0)
+
+        # 5. Non-coprime multiplication error in simulation
+        prog_non_coprime = Program([
+            x_decl3 := QInt[3]("x"),
+            res_decl3 := Cint("res"),
+            x_decl3 * 2,
+            Measure(x_decl3, res_decl3)
+        ])
+        with self.assertRaises(ValueError) as ctx:
+            QuantumSimulator().run(prog_non_coprime)
+        self.assertIn("Multiplication by 2 is not invertible modulo 8", str(ctx.exception))
+
+    def test_qint_division_and_modulo(self):
+        # 1. Representation checks
+        x = QInt[3]("x")
+        self.assertEqual(str(x / 3), "x //= 3")
+        self.assertEqual(str(x // 3), "x //= 3")
+        self.assertEqual(str(x % 3), "x %= 3")
+
+        # 2. Division / Modulo by Zero checking
+        divisor = int("0")
+        with self.assertRaises(ValueError):
+            _ = x // divisor
+        with self.assertRaises(ValueError):
+            _ = x % divisor
+
+        # 3. Simulation correctness: Division
+        res_div = Cint()
+        prog_div = Program([
+            x_decl := QInt[3]("x"),
+            res_decl := Cint("res"),
+            XGate(x_decl, mask=0b110), # Initialize x to 6
+            x_decl // 3,                # x //= 3 -> x becomes 2
+            Measure(x_decl, res_decl)
+        ])
+        LinearTypeChecker().check(prog_div)
+        sim_div = QuantumSimulator()
+        outcomes_div = sim_div.run(prog_div)
+        self.assertEqual(outcomes_div["res"], 2)
+
+        # 4. Simulation correctness: Modulo
+        res_mod = Cint()
+        prog_mod = Program([
+            x_decl2 := QInt[3]("x"),
+            res_decl2 := Cint("res"),
+            XGate(x_decl2, mask=0b101), # Initialize x to 5
+            x_decl2 % 3,                # x %= 3 -> x becomes 2
+            Measure(x_decl2, res_decl2)
+        ])
+        LinearTypeChecker().check(prog_mod)
+        sim_mod = QuantumSimulator()
+        outcomes_mod = sim_mod.run(prog_mod)
+        self.assertEqual(outcomes_mod["res"], 2)
+
+        # 5. Inversion/Uncompute error checks: division/modulo are not invertible
+        prog_uncompute_div = Program([
+            x_decl3 := QInt[3]("x"),
+            res_decl3 := Cint("res"),
+            Uncompute([
+                t := QInt[3](),
+                t // 2
+            ]),
+            Measure(x_decl3, res_decl3)
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_uncompute_div)
+        self.assertIn("cannot be mathematically inverted", str(ctx.exception))
+
+    def test_language_validation_and_name_derivation(self):
+        # Test type-annotated assignments name derivation
+        a: Qbool = Qbool()
+        self.assertEqual(a.name, "a")
+
+        x_reg: Qint = QInt[3]()
+        self.assertEqual(x_reg.name, "x_reg")
+
+        # Test invalid size type for QInt
+        with self.assertRaises(TypeError):
+            _ = QInt[2.5]
+        with self.assertRaises(TypeError):
+            _ = Qint(size=3.5)
+
+        # Test invalid size values
+        with self.assertRaises(ValueError):
+            _ = QInt[0]
+        with self.assertRaises(ValueError):
+            _ = Qint(size=-2)
+
+        # Test invalid Qbool init value
+        with self.assertRaises(ValueError):
+            _ = Qbool(init=2)
+        with self.assertRaises(ValueError):
+            _ = Qbool(init="superposition")
+
+        # Test invalid Qint init value types
+        with self.assertRaises(TypeError):
+            _ = QInt[3](init=True)  # booleans not allowed for Qint init
+        with self.assertRaises(TypeError):
+            _ = QInt[3](init="hello")
+
+        # Test out-of-bound Qint init values
+        with self.assertRaises(ValueError):
+            _ = QInt[3](init=-1)
+        with self.assertRaises(ValueError):
+            _ = QInt[3](init=8)  # 2**3 = 8 is out of bounds
+
+
 
 if __name__ == "__main__":
     unittest.main()

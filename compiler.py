@@ -11,7 +11,7 @@ This file acts as a facade re-exporting modules from:
 # Re-export core language components
 from language import (  # noqa: F401
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
-    Cbool, Cint, QInt, Gate, Hadamard, XGate, CNOT, QIntAdd, Measure, Program,
+    Cbool, Cint, QInt, Gate, Hadamard, XGate, CNOT, QIntAdd, QIntMul, QIntDiv, QIntMod, QIntArithmeticOp, Measure, Program,
     QFT, QFTInverse, QModExp, Uncompute, Ifq, ifq, Negate, Scope, scope, ALL, For, forq,
     YGate, ZGate, PhaseGate, SwapGate
 )
@@ -87,7 +87,7 @@ class QuteCompiler:
 
 __all__ = [
     'ASTNode', 'QubitReference', 'Qbool', 'QintBitRef', 'Qint', 'ClassicalVariable',
-    'Cbool', 'Cint', 'QInt', 'Gate', 'Hadamard', 'XGate', 'CNOT', 'QIntAdd', 'Measure', 'Program',
+    'Cbool', 'Cint', 'QInt', 'Gate', 'Hadamard', 'XGate', 'CNOT', 'QIntAdd', 'QIntMul', 'QIntDiv', 'QIntMod', 'QIntArithmeticOp', 'Measure', 'Program',
     'QFT', 'QFTInverse', 'QModExp', 'Uncompute', 'Ifq', 'ifq', 'Negate', 'Scope', 'scope', 'ALL',
     'For', 'forq', 'YGate', 'ZGate', 'PhaseGate', 'SwapGate',
     'LinearTypeError', 'LinearTypeChecker', 'GateOptimizer',
