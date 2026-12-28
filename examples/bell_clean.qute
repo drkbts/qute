@@ -1,0 +1,14 @@
+# Standard 2-qubit Bell State (Phi+) in Standalone Qute
+# Matches silq_examples/bell.slq state preparation without extra scratch qubits
+
+x: qbool = all
+y: qbool
+
+res_x: cbool
+res_y: cbool
+
+ifq x:
+    !y
+
+res_x <- x
+res_y <- y

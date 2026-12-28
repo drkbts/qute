@@ -9,7 +9,12 @@ from language import (
     QIntAdd, QIntMul, QIntDiv, QIntMod, Measure, Program, QubitReference, QFT, QFTInverse, QModExp, Ifq, Scope, For,
     YGate, ZGate, PhaseGate, SwapGate
 )
-from passes import get_inverse
+from passes import get_inverse, is_crossing_operation
+
+
+class UncomputationError(RuntimeError):
+    """Raised when a local quantum variable fails to return to |0> at scope exit."""
+    pass
 
 
 class QuantumSimulator:
@@ -18,15 +23,42 @@ class QuantumSimulator:
     state-vector operations. Maps high-level variables (qbool, qint) to slices
     of the underlying system qubits.
     """
-    def __init__(self):
+    def __init__(self, verify_uncompute: bool = False):
         # Maps variable name (string) or object ID (int) to a list of its assigned physical qubit indices
         self.var_to_indices: Dict[Union[str, int], List[int]] = {}
         self.num_qubits = 0
         self.state: np.ndarray = np.array([1.0], dtype=np.complex128)
         self.active_controls: List[Tuple[int, int]] = []
+        self.verify_uncompute = verify_uncompute
 
     def run(self, program: Program) -> Dict[str, Union[bool, int]]:
+        return self._execute(program, perform_measurements=True)
+
+    def simulate_statevector(self, program: Program) -> np.ndarray:
+        """Executes the unitary prefix of a program (skipping trailing Measure nodes) and returns a copy of the state vector."""
+        self._execute(program, perform_measurements=False)
+        return self.state.copy()
+
+    def register_probabilities(self, var: Union[str, Qbool, Qint]) -> Dict[Union[bool, int], float]:
+        """Returns the exact marginal measurement probability distribution for a quantum variable in the current state."""
+        indices = self._resolve_physical_indices(var)
+        k = len(indices)
+        if k == 0 or self.num_qubits == 0:
+            return {}
+        reshaped = self.state.reshape([2] * self.num_qubits, order='F')
+        other_axes = tuple(ax for ax in range(self.num_qubits) if ax not in indices)
+        transposed = np.transpose(reshaped, tuple(indices) + other_axes)
+        mat = transposed.reshape((2**k, 2**(self.num_qubits - k)), order='F')
+        probs_1d = np.sum(np.abs(mat) ** 2, axis=1)
+        if isinstance(var, Qbool):
+            return {False: float(probs_1d[0]), True: float(probs_1d[1])}
+        return {val: float(p) for val, p in enumerate(probs_1d) if p > 1e-12}
+
+    def _execute(self, program: Program, perform_measurements: bool = True) -> Dict[str, Union[bool, int]]:
+        self.var_to_indices = {}
+        self.active_controls = []
         measurement_results: Dict[str, Union[bool, int]] = {}
+        seen_measure = False
 
         # 1. Map variables recursively to absolute qubit indexes with qubit recycling
         free_indices: List[int] = []
@@ -67,8 +99,8 @@ class QuantumSimulator:
                 elif isinstance(node, For):
                     pre_allocate(node.body)
                 elif isinstance(node, Ifq):
-                    pre_allocate(node.then_body.body)
-                    pre_allocate(node.else_body.body)
+                    pre_allocate([node.then_body])
+                    pre_allocate([node.else_body])
 
         pre_allocate(program.body)
         self.num_qubits = next_raw_index
@@ -83,26 +115,49 @@ class QuantumSimulator:
         Y_matrix = np.array([[0, -1j], [1j, 0]], dtype=np.complex128)
         Z_matrix = np.array([[1, 0], [0, -1]], dtype=np.complex128)
 
+        def apply_initializer(decl):
+            if hasattr(decl, "init") and decl.init != 0 and decl.init is not False:
+                if isinstance(decl, Qbool):
+                    idx = self._resolve_physical_index(decl)
+                    if decl.init == "all":
+                        self._apply_single_qubit_gate(H_matrix, idx)
+                    elif decl.init:
+                        self._apply_single_qubit_gate(X_matrix, idx)
+                elif isinstance(decl, Qint):
+                    indices = self._resolve_physical_indices(decl)
+                    if decl.init == "all":
+                        for idx in indices:
+                            self._apply_single_qubit_gate(H_matrix, idx)
+                    elif isinstance(decl.init, int):
+                        for bit_pos, idx in enumerate(indices):
+                            if (decl.init >> bit_pos) & 1:
+                                self._apply_single_qubit_gate(X_matrix, idx)
+
+        def verify_clean_zero(decl):
+            if self.num_qubits == 0:
+                return
+            shape = [2] * self.num_qubits
+            reshaped = self.state.reshape(shape, order='F')
+            for q_idx in self._resolve_physical_indices(decl):
+                indexer_1 = [slice(None)] * self.num_qubits
+                indexer_1[q_idx] = 1
+                prob_1 = float(np.sum(np.abs(reshaped[tuple(indexer_1)]) ** 2))
+                if prob_1 > 1e-9:
+                    raise UncomputationError(
+                        f"Uncomputation error: local variable '{decl.name}' did not return "
+                        f"to |0> at scope exit (P(|1>) = {prob_1:.6f})."
+                    )
+
         # 2. Sequential instruction execution
         def execute_nodes(nodes):
+            nonlocal seen_measure
             for node in nodes:
+                if not perform_measurements and seen_measure and not isinstance(node, (Measure, ClassicalVariable)):
+                    raise ValueError(
+                        "Cannot compute pre-measurement statevector when operations appear after Measure."
+                    )
                 if isinstance(node, (Qbool, Qint)):
-                    if hasattr(node, "init") and node.init != 0 and node.init is not False:
-                        if isinstance(node, Qbool):
-                            idx = self._resolve_physical_index(node)
-                            if node.init == "all":
-                                self._apply_single_qubit_gate(H_matrix, idx)
-                            elif node.init:
-                                self._apply_single_qubit_gate(X_matrix, idx)
-                        elif isinstance(node, Qint):
-                            indices = self._resolve_physical_indices(node)
-                            if node.init == "all":
-                                for idx in indices:
-                                    self._apply_single_qubit_gate(H_matrix, idx)
-                            elif isinstance(node.init, int):
-                                for bit_pos, idx in enumerate(indices):
-                                    if (node.init >> bit_pos) & 1:
-                                        self._apply_single_qubit_gate(X_matrix, idx)
+                    apply_initializer(node)
                     continue
 
                 elif isinstance(node, ClassicalVariable):
@@ -178,34 +233,16 @@ class QuantumSimulator:
 
                 elif isinstance(node, Scope):
                     # 1. Identify local declarations in body
-                    local_decls = set(
-                        b_node.name for b_node in node.body
+                    local_decl_nodes = [
+                        b_node for b_node in node.body
                         if isinstance(b_node, (Qbool, Qint))
-                    )
+                    ]
+                    local_decls = {b_node.name for b_node in local_decl_nodes}
 
                     # 2. Execute forward operations
                     execute_nodes(node.body)
 
-                    # 3. Helper to recursively identify crossing/external operations
-                    def is_crossing_operation(n, local_decs):
-                        if isinstance(n, (Qbool, Qint, ClassicalVariable)):
-                            return False
-                        if isinstance(n, Scope):
-                            return any(is_crossing_operation(sub, local_decs) for sub in n.body)
-                        if isinstance(n, For):
-                            return any(is_crossing_operation(sub, local_decs) for sub in n.body)
-                        if isinstance(n, Ifq):
-                            return (
-                                is_crossing_operation(n.then_body, local_decs) or
-                                is_crossing_operation(n.else_body, local_decs)
-                            )
-                        if hasattr(n, "target"):
-                            target_name = n.target.name
-                            if target_name not in local_decs:
-                                return True
-                        return False
-
-                    # 4. Identify non-crossing state-changing operations in reverse order
+                    # 3. Identify non-crossing state-changing operations in reverse order
                     state_nodes = [
                         n for n in node.body
                         if not isinstance(n, (Qbool, Qint, ClassicalVariable))
@@ -215,14 +252,26 @@ class QuantumSimulator:
                         if not is_crossing_operation(n, local_decls)
                     ]
 
-                    # 5. Automatically execute mathematical inverses of local computations
+                    # 4. Automatically execute mathematical inverses of local computations
                     for n in reversed(local_state_nodes):
                         inv_node = get_inverse(n)
                         execute_nodes([inv_node])
 
+                    # 5. Uncompute local variable initializers (H and X are self-inverse)
+                    for decl in reversed(local_decl_nodes):
+                        apply_initializer(decl)
+
+                    # 6. Optionally verify all local qubits cleanly returned to |0>
+                    if self.verify_uncompute:
+                        for decl in local_decl_nodes:
+                            verify_clean_zero(decl)
+
                 elif isinstance(node, Measure):
+                    seen_measure = True
+                    if not perform_measurements:
+                        continue
                     indices = self._resolve_physical_indices(node.target)
-                    if len(indices) == 1:
+                    if isinstance(node.target, Qbool):
                         # Measure a single qbool
                         measurement_results[node.dest_var.name] = self._measure_qubit(indices[0])
                     else:

@@ -23,7 +23,12 @@ from passes import (  # noqa: F401
 
 # Re-export simulator
 from simulator import (  # noqa: F401
-    QuantumSimulator
+    QuantumSimulator, UncomputationError
+)
+
+# Re-export visualizer
+from visualizer import (  # noqa: F401
+    CircuitVisualizer
 )
 
 
@@ -45,12 +50,10 @@ class CompiledProgram:
 
     def draw(self) -> str:
         """Returns a beautiful ASCII art drawing of the quantum circuit."""
-        from visualizer import CircuitVisualizer
         return CircuitVisualizer.draw(self.program)
 
     def to_mermaid(self) -> str:
         """Returns a Markdown-compatible Mermaid flowchart representing the circuit."""
-        from visualizer import CircuitVisualizer
         return CircuitVisualizer.to_mermaid(self.program)
 
 
@@ -79,7 +82,7 @@ class QuteCompiler:
         LinearTypeChecker().check(prog)
 
         # Perform gate optimization
-        GateOptimizer().optimize(prog)
+        prog = GateOptimizer.optimize(prog)
 
         self.compiled_program = CompiledProgram(prog)
         return self.compiled_program
@@ -91,7 +94,7 @@ __all__ = [
     'QFT', 'QFTInverse', 'QModExp', 'Uncompute', 'Ifq', 'ifq', 'Negate', 'Scope', 'scope', 'ALL',
     'For', 'forq', 'YGate', 'ZGate', 'PhaseGate', 'SwapGate',
     'LinearTypeError', 'LinearTypeChecker', 'GateOptimizer',
-    'QuantumSimulator',
+    'QuantumSimulator', 'UncomputationError',
     'CompiledProgram', 'QuteCompiler', 'CircuitVisualizer'
 ]
 

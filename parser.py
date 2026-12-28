@@ -141,12 +141,11 @@ class Parser:
                 self.consume(TokenType.NEWLINE, "Expected newline after measurement")
 
                 if isinstance(target, QintBitRef):
-                    # We need a actual Qbool/Qint to measure, or we can look up parent register
-                    parent_reg = self.symbols.get(target.name)
-                    if not parent_reg or not isinstance(parent_reg, Qint):
-                        raise ParserError(f"Cannot find parent register {target.name}", name_token)
-                    # Measure parent with bit indexing handled dynamically in AST / linear checking
-                    return Measure(parent_reg[target.bit_idx], dest_var)
+                    raise ParserError(
+                        f"Measuring a single bit of a qint register ({target}) is not supported; "
+                        f"measure the full register '{target.name}' instead.",
+                        name_token,
+                    )
 
                 return Measure(target, dest_var)
 
@@ -255,15 +254,18 @@ class Parser:
         if not reg:
             raise ParserError(f"Undefined variable reference: {name}", name_token)
 
-        if self.match(TokenType.LBRACKET):
+        if self.match(TokenType.LSQUARE):
             # Parse indexing: x[0]
             idx_token = self.consume(TokenType.INTEGER, "Expected bit index integer")
-            self.consume(TokenType.RBRACKET, "Expected ']' after bit index")
+            self.consume(TokenType.RSQUARE, "Expected ']' after bit index")
 
             if not isinstance(reg, Qint):
                 raise ParserError(f"Cannot index non-register type {type(reg)}", name_token)
 
-            return QintBitRef(reg, int(idx_token.value))
+            try:
+                return reg[int(idx_token.value)]
+            except IndexError as e:
+                raise ParserError(str(e), idx_token)
 
         return reg
 

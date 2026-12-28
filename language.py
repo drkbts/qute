@@ -426,8 +426,14 @@ class Gate(ASTNode):
         """
         if isinstance(self.target, QubitReference):
             return [((self.target.name, self.target.bit_idx), "mutable")]
-        else:
-            return [((self.target.name, i), "mutable") for i in range(self.target.size)]
+        mask = getattr(self, "mask", None)
+        if mask is not None and isinstance(mask, int) and mask >= 0:
+            return [
+                ((self.target.name, i), "mutable")
+                for i in range(self.target.size)
+                if (mask >> i) & 1
+            ]
+        return [((self.target.name, i), "mutable") for i in range(self.target.size)]
 
 
 class Hadamard(Gate):

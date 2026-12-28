@@ -3,18 +3,19 @@ Qute Circuit Visualizer: Generates ASCII art and Mermaid diagrams
 representing the quantum circuit layout of a parsed Program AST.
 """
 
-from typing import List, Dict, Tuple, Union
+from typing import List, Dict, Tuple, Union, Optional
 from language import (
-    Program, Qbool, Qint, QintBitRef, Hadamard, XGate, CNOT, Ifq, Scope, Measure,
-    QFT, QFTInverse, QModExp, For, QubitReference,
+    Program, Qbool, Qint, QintBitRef, ClassicalVariable, Hadamard, XGate, CNOT, Ifq, Scope, Measure,
+    QFT, QFTInverse, QModExp, For, QubitReference, QIntArithmeticOp,
     YGate, ZGate, PhaseGate, SwapGate
 )
+from passes import get_inverse, is_crossing_operation
 
 class CircuitMoment:
     """Represents a single logical time slice in a quantum circuit."""
     def __init__(self):
         # Maps wire name to gate info: (gate_type, control_wires, target_wires)
-        # E.g. "H", "X", "●" (control), "M" (measure), "QFT", "mod_exp"
+        # E.g. "H", "X", "●" (control), "○" (anti-control), "M" (measure), "QFT", "mod_exp"
         self.operations: Dict[str, Tuple[str, List[str], List[str]]] = {}
 
 class CircuitVisualizer:
@@ -62,11 +63,12 @@ class CircuitVisualizer:
 
         gather_wires(program.body)
 
-        # 2. Sequential traverse to build moments
+        # 2. Sequential traverse to build moments in strict causal order
         moments: List[CircuitMoment] = []
-        active_controls: List[str] = [] # Stack of active control wires from Ifq
+        wire_last_moment: Dict[str, int] = {}
+        active_controls: List[Tuple[str, str]] = [] # Stack of (wire_name, symbol: "●" or "○")
 
-        def get_target_wires(target) -> List[str]:
+        def get_target_wires(target, mask: Optional[int] = None) -> List[str]:
             if isinstance(target, QintBitRef):
                 parent = getattr(target, "parent", target.name)
                 if isinstance(parent, str):
@@ -77,55 +79,72 @@ class CircuitVisualizer:
                     return [base_wires[target.bit_idx]]
                 return []
             elif isinstance(target, (Qbool, Qint)):
-                return decl_to_wires.get(id(target), [])
+                base_wires = decl_to_wires.get(id(target), [])
+                if isinstance(target, Qint) and mask is not None:
+                    return [w for i, w in enumerate(base_wires) if (mask >> i) & 1]
+                return base_wires
             elif isinstance(target, str):
-                if target in name_to_wires:
-                    return name_to_wires[target]
-                return [w for w in wires if w.split('[')[0].split('#')[0] == target]
+                base_wires = name_to_wires.get(
+                    target,
+                    [w for w in wires if w.split('[')[0].split('#')[0] == target]
+                )
+                if mask is not None:
+                    return [w for i, w in enumerate(base_wires) if (mask >> i) & 1]
+                return base_wires
             return []
 
         def add_operation(gate_type: str, targets: List[str]):
-            # Find the first moment where all targets and active controls are free
-            target_set = set(targets) | set(active_controls)
-            selected_moment = None
-            for m in moments:
-                if not (set(m.operations.keys()) & target_set):
-                    selected_moment = m
-                    break
-            if selected_moment is None:
-                selected_moment = CircuitMoment()
-                moments.append(selected_moment)
+            if not targets:
+                return
+            ctrl_wires = [w for w, _ in active_controls]
+            involved = set(targets) | set(ctrl_wires)
+            # Schedule strictly after the latest moment touching any involved wire
+            next_idx = max((wire_last_moment.get(w, -1) for w in involved), default=-1) + 1
+            while len(moments) <= next_idx:
+                moments.append(CircuitMoment())
+            selected_moment = moments[next_idx]
 
             # Add operations
             for t in targets:
-                selected_moment.operations[t] = (gate_type, list(active_controls), list(targets))
-            for ctrl in active_controls:
-                selected_moment.operations[ctrl] = ("●", [], list(targets))
+                selected_moment.operations[t] = (gate_type, list(ctrl_wires), list(targets))
+            for ctrl_w, ctrl_sym in active_controls:
+                selected_moment.operations[ctrl_w] = (ctrl_sym, [], list(targets))
+
+            for w in involved:
+                wire_last_moment[w] = next_idx
+
+        def apply_initializer(decl):
+            if hasattr(decl, "init") and decl.init != 0 and decl.init is not False:
+                if isinstance(decl, Qbool):
+                    targets = get_target_wires(decl)
+                    if decl.init == "all":
+                        add_operation("H", targets)
+                    elif decl.init:
+                        add_operation("X", targets)
+                elif isinstance(decl, Qint):
+                    if decl.init == "all":
+                        add_operation("H", get_target_wires(decl))
+                    elif isinstance(decl.init, int):
+                        add_operation("X", get_target_wires(decl, mask=decl.init))
 
         def traverse(nodes):
             for node in nodes:
                 if isinstance(node, (Qbool, Qint)):
-                    # Declaration: prepare basis state if initialized
-                    if hasattr(node, "init") and node.init != 0 and node.init is not False:
-                        targets = get_target_wires(node)
-                        if node.init == "all":
-                            add_operation("H", targets)
-                        else:
-                            add_operation("X", targets)
+                    apply_initializer(node)
                 elif isinstance(node, Hadamard):
-                    targets = get_target_wires(node.target)
+                    targets = get_target_wires(node.target, node.mask)
                     add_operation("H", targets)
                 elif isinstance(node, XGate):
-                    targets = get_target_wires(node.target)
+                    targets = get_target_wires(node.target, node.mask)
                     add_operation("X", targets)
                 elif isinstance(node, YGate):
-                    targets = get_target_wires(node.target)
+                    targets = get_target_wires(node.target, node.mask)
                     add_operation("Y", targets)
                 elif isinstance(node, ZGate):
-                    targets = get_target_wires(node.target)
+                    targets = get_target_wires(node.target, node.mask)
                     add_operation("Z", targets)
                 elif isinstance(node, PhaseGate):
-                    targets = get_target_wires(node.target)
+                    targets = get_target_wires(node.target, node.mask)
                     add_operation("P", targets)
                 elif isinstance(node, SwapGate):
                     tgts1 = get_target_wires(node.q1)
@@ -134,13 +153,16 @@ class CircuitVisualizer:
                 elif isinstance(node, CNOT):
                     ctrls = get_target_wires(node.control)
                     tgts = get_target_wires(node.target)
-                    # Treat CNOT as a target X gate with control
-                    active_controls.extend(ctrls)
+                    active_controls.extend((c, "●") for c in ctrls)
                     try:
                         add_operation("X", tgts)
                     finally:
                         for _ in ctrls:
                             active_controls.pop()
+                elif isinstance(node, QIntArithmeticOp):
+                    targets = get_target_wires(node.target)
+                    label = f"{node.operator_symbol}{node.value}"
+                    add_operation(label, targets)
                 elif isinstance(node, Measure):
                     targets = get_target_wires(node.target)
                     add_operation("M", targets)
@@ -151,20 +173,52 @@ class CircuitVisualizer:
                     targets = get_target_wires(node.target)
                     add_operation("QFT†", targets)
                 elif isinstance(node, QModExp):
+                    ctrls = get_target_wires(node.exponent)
                     targets = get_target_wires(node.target)
-                    add_operation("mod_exp", targets)
+                    active_controls.extend((c, "●") for c in ctrls)
+                    try:
+                        add_operation("mod_exp", targets)
+                    finally:
+                        for _ in ctrls:
+                            active_controls.pop()
                 elif isinstance(node, Scope):
+                    local_decl_nodes = [
+                        b for b in node.body if isinstance(b, (Qbool, Qint))
+                    ]
+                    local_decls = {b.name for b in local_decl_nodes}
                     traverse(node.body)
+                    state_nodes = [
+                        n for n in node.body
+                        if not isinstance(n, (Qbool, Qint, ClassicalVariable))
+                    ]
+                    local_state_nodes = [
+                        n for n in state_nodes
+                        if not is_crossing_operation(n, local_decls)
+                    ]
+                    for n in reversed(local_state_nodes):
+                        try:
+                            traverse([get_inverse(n)])
+                        except Exception:
+                            pass
+                    for decl in reversed(local_decl_nodes):
+                        apply_initializer(decl)
                 elif isinstance(node, For):
                     traverse(node.body)
                 elif isinstance(node, Ifq):
                     ctrls = get_target_wires(node.cond)
-                    active_controls.extend(ctrls)
+                    active_controls.extend((c, "●") for c in ctrls)
                     try:
-                        traverse(node.then_body.body)
+                        traverse([node.then_body])
                     finally:
                         for _ in ctrls:
                             active_controls.pop()
+                    if node.else_body and node.else_body.body:
+                        active_controls.extend((c, "○") for c in ctrls)
+                        try:
+                            traverse([node.else_body])
+                        finally:
+                            for _ in ctrls:
+                                active_controls.pop()
 
         traverse(program.body)
         return wires, moments
@@ -180,7 +234,7 @@ class CircuitVisualizer:
         max_len = max(len(w) for w in wires)
 
         # Grid construction: each wire has a list of string segments
-        # Segment width = 9 characters
+        # Segment width = 7 characters
         wire_segments: Dict[str, List[str]] = {w: [] for w in wires}
 
         # Intermediate connection vertical tracks between rows
@@ -197,6 +251,8 @@ class CircuitVisualizer:
                     op, ctrls, tgts = m.operations[w]
                     if op == "●":
                         segment = "───●───"
+                    elif op == "○":
+                        segment = "───○───"
                     elif op == "M":
                         segment = "──[M]──"
                     elif op in ("H", "X", "Y", "Z", "P"):
@@ -204,9 +260,13 @@ class CircuitVisualizer:
                     elif op == "x":
                         segment = "───x───"
                     else:
-                        # Large multi-qubit box label (truncate if too long)
+                        # Large multi-qubit box label (truncate and center to width 7)
                         label = op[:5]
-                        segment = f"─[{label}]─"
+                        box = f"[{label}]"
+                        pad_total = max(0, 7 - len(box))
+                        pad_left = pad_total // 2
+                        pad_right = pad_total - pad_left
+                        segment = ("─" * pad_left) + box + ("─" * pad_right)
 
                     # Track control links
                     all_related = ctrls + tgts
@@ -287,6 +347,8 @@ class CircuitVisualizer:
                     op, ctrls, tgts = m.operations[w]
                     if op == "●":
                         mermaid_lines.append(f'    {next_id}(("●")):::ctrl')
+                    elif op == "○":
+                        mermaid_lines.append(f'    {next_id}(("○")):::ctrl')
                     elif op == "x":
                         mermaid_lines.append(f'    {next_id}(("x")):::ctrl')
                     elif op == "M":
@@ -312,7 +374,7 @@ class CircuitVisualizer:
                 if w in m.operations:
                     op, ctrls, tgts = m.operations[w]
                     next_id = moment_nodes[w]
-                    if op != "●":
+                    if op not in ("●", "○"):
                         for c in ctrls:
                             if c in moment_nodes:
                                 vert_links.append((moment_nodes[c], next_id))

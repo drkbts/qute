@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qute-lang"
+version = "0.1.0"
+description = "High-level substructural quantum programming language, linear type checker, optimizer, visualizer, and state-vector simulator."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.scripts]
+qute = "compiler_cli:main"
+qute-bench = "benchmarks.report:main"
+
+[tool.setuptools]
+packages = ["benchmarks"]
+py-modules = [
+    "compiler",
+    "compiler_cli",
+    "language",
+    "lexer",
+    "parser",
+    "passes",
+    "simulator",
+    "visualizer",
+]

@@ -1,0 +1,14 @@
+# Shor's Period-Finding Core (N = 15, base a = 7, true period r = 4)
+# Quantum phase-estimation register yields peaks strictly in {0, 2, 4, 6}
+
+x: qint<3> = all
+y: qint<4> = 1
+
+res_x: cint
+res_y: cint
+
+y.mod_exp(base=7, exponent=x, modulus=15)
+QFTInverse(x)
+
+res_x <- x
+res_y <- y

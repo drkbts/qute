@@ -1,7 +1,8 @@
 """
 Compiler analysis and optimization passes for Qute.
 """
-from typing import List, Dict, Union
+import math
+from typing import List, Dict, Optional, Set, Tuple, Union
 from language import (
     ASTNode, QubitReference, Qbool, QintBitRef, Qint, ClassicalVariable,
     Cbool, Hadamard, XGate, CNOT, QIntAdd, QIntMul, QIntDiv, QIntMod, QIntArithmeticOp, Measure, Program,
@@ -13,6 +14,76 @@ from language import (
 class LinearTypeError(Exception):
     """Raised when a quantum variable violates substructural linear type rules."""
     pass
+
+
+def collect_access_modes(node: ASTNode) -> List[Tuple[Tuple[str, Optional[int]], str]]:
+    """Recursively collects all (qubit, access_mode) pairs touched by an AST node.
+
+    Mirrors `allAccessModes` in `formal/Qute/Uncompute.lean`. For nested `Scope` nodes,
+    variables declared locally inside the inner scope are filtered out.
+    """
+    if isinstance(node, (Qbool, Qint, ClassicalVariable)):
+        return []
+    if isinstance(node, Scope):
+        inner_locals = {b.name for b in node.body if isinstance(b, (Qbool, Qint))}
+        modes: List[Tuple[Tuple[str, Optional[int]], str]] = []
+        for sub in node.body:
+            for q, m in collect_access_modes(sub):
+                if q[0] not in inner_locals:
+                    modes.append((q, m))
+        return modes
+    if isinstance(node, For):
+        modes = []
+        for sub in node.body:
+            modes.extend(collect_access_modes(sub))
+        return modes
+    if isinstance(node, Ifq):
+        modes = [((node.cond.name, node.cond.bit_idx), "const")]
+        modes.extend(collect_access_modes(node.then_body))
+        modes.extend(collect_access_modes(node.else_body))
+        return modes
+    if hasattr(node, "get_access_modes"):
+        return list(node.get_access_modes())
+    return []
+
+
+def is_crossing_operation(node: ASTNode, local_decls: Set[str]) -> bool:
+    """Returns True if an AST operation mutates any quantum variable outside local_decls."""
+    return any(
+        mode == "mutable" and var_name not in local_decls
+        for (var_name, _), mode in collect_access_modes(node)
+    )
+
+
+def is_qfree_op(node: ASTNode) -> bool:
+    """Returns True iff an AST operation is basis-preserving (`qfree`), creating no superposition.
+
+    Mirrors `IsQFree` in `formal/Qute/Semantics.lean`, extended to Qute's classical-permutation
+    register operations (`QIntAdd`, coprime `QIntMul`, `QModExp`).
+    """
+    if isinstance(node, (Qbool, Qint)):
+        return getattr(node, "init", 0) != "all"
+    if isinstance(node, ClassicalVariable):
+        return True
+    if isinstance(node, (XGate, CNOT, SwapGate, QIntAdd, QIntMul, QModExp)):
+        return True
+    if isinstance(node, (Hadamard, YGate, ZGate, PhaseGate, QFT, QFTInverse, QIntDiv, QIntMod, Measure)):
+        return False
+    if isinstance(node, For):
+        return all(is_qfree_op(sub) for sub in node.body)
+    if isinstance(node, Ifq):
+        return is_qfree_op(node.then_body) and is_qfree_op(node.else_body)
+    if isinstance(node, Scope):
+        inner_locals = {b.name for b in node.body if isinstance(b, (Qbool, Qint))}
+        inner_state = [
+            n for n in node.body
+            if not isinstance(n, (Qbool, Qint, ClassicalVariable))
+        ]
+        # An isolated inner scope cancels to identity I, which is qfree
+        if not any(is_crossing_operation(n, inner_locals) for n in inner_state):
+            return True
+        return all(is_qfree_op(sub) for sub in node.body)
+    return False
 
 
 def get_inverse(node: ASTNode) -> ASTNode:
@@ -61,9 +132,29 @@ def get_inverse(node: ASTNode) -> ASTNode:
             )
         return QModExp(node.target, node.exponent, inv_base, node.modulus)
     elif isinstance(node, Scope):
-        # The net effect of a self-uncomputing block is a unitary identity (U^† U = I).
-        # Therefore, its inverse is mathematically itself.
-        return type(node)(node.body)
+        decls = [n for n in node.body if isinstance(n, (Qbool, Qint))]
+        local_decls = {n.name for n in decls}
+        state_nodes = [
+            n for n in node.body
+            if not isinstance(n, (Qbool, Qint, ClassicalVariable))
+        ]
+        # Validate every operation in the scope is invertible and compute reverse inverses
+        inv_state_nodes = [get_inverse(n) for n in reversed(state_nodes)]
+
+        if not local_decls:
+            return type(node)(inv_state_nodes)
+
+        crossing_nodes = [
+            n for n in state_nodes if is_crossing_operation(n, local_decls)
+        ]
+        if not crossing_nodes:
+            # Purely local self-uncomputing scope has net unitary I; its inverse is I.
+            return type(node)([])
+
+        local_nodes = [
+            n for n in state_nodes if not is_crossing_operation(n, local_decls)
+        ]
+        return type(node)(decls + local_nodes + inv_state_nodes)
     elif isinstance(node, Ifq):
         return Ifq(
             node.cond,
@@ -247,6 +338,13 @@ class LinearTypeChecker:
                     f"Type mismatch: High-level arithmetic operator is only defined on qint registers, "
                     f"but target '{node.target.name}' is of type qbool."
                 )
+            if isinstance(node, QIntMul):
+                modulus = 1 << v_type
+                if math.gcd(node.value, modulus) != 1:
+                    raise LinearTypeError(
+                        f"Linear safety violation: Multiplication by {node.value} is not invertible "
+                        f"modulo {modulus} (multiplier must be coprime to 2^{v_type})."
+                    )
 
         elif isinstance(node, (QFT, QFTInverse)):
             self._assert_active(node.target.name)
@@ -280,10 +378,11 @@ class LinearTypeChecker:
 
         elif isinstance(node, Scope):
             # 1. Identify local declarations in body
-            local_decls = set()
-            for b_node in node.body:
-                if isinstance(b_node, (Qbool, Qint)):
-                    local_decls.add(b_node.name)
+            local_decl_nodes = [
+                b_node for b_node in node.body
+                if isinstance(b_node, (Qbool, Qint))
+            ]
+            local_decls = {b_node.name for b_node in local_decl_nodes}
 
             # 2. Recursively check the forward body operations
             for b_node in node.body:
@@ -297,7 +396,65 @@ class LinearTypeChecker:
             for n in state_nodes:
                 get_inverse(n)
 
-            # 4. Safe deallocation/recycling of safe local variables:
+            # 4. Static hidden-uncomputation safety check (mirrors `ScopeUncomputeSafe` in formal/Qute/Uncompute.lean)
+            if local_decls:
+                crossing_ops = [n for n in state_nodes if is_crossing_operation(n, local_decls)]
+                local_ops = [n for n in state_nodes if not is_crossing_operation(n, local_decls)]
+
+                crossing_mutates_local = {
+                    q for cop in crossing_ops
+                    for q, mode in collect_access_modes(cop)
+                    if mode == "mutable" and q[0] in local_decls
+                }
+                if crossing_mutates_local:
+                    bad_names = ", ".join(sorted({q[0] for q in crossing_mutates_local}))
+                    raise LinearTypeError(
+                        f"Uncomputation safety violation: crossing operation mutates local variable(s) "
+                        f"{{{bad_names}}}, which cannot be safely uncomputed at scope exit."
+                    )
+
+                local_reads_ext = {
+                    q for lop in local_ops
+                    for q, mode in collect_access_modes(lop)
+                    if mode == "const" and q[0] not in local_decls
+                }
+                crossing_mutates_ext = {
+                    q for cop in crossing_ops
+                    for q, mode in collect_access_modes(cop)
+                    if mode == "mutable" and q[0] not in local_decls
+                }
+                clobbered = local_reads_ext & crossing_mutates_ext
+                if clobbered:
+                    fmt = ", ".join(
+                        f"{name}[{bit}]" if bit is not None else name
+                        for name, bit in sorted(clobbered, key=lambda t: (t[0], -1 if t[1] is None else t[1]))
+                    )
+                    raise LinearTypeError(
+                        f"Uncomputation safety violation: crossing operation mutates external qubit(s) "
+                        f"{{{fmt}}} that local uncomputation depends on."
+                    )
+
+                crossing_touches_local = any(
+                    q[0] in local_decls
+                    for cop in crossing_ops
+                    for q, _ in collect_access_modes(cop)
+                )
+                if crossing_touches_local:
+                    for decl in local_decl_nodes:
+                        if getattr(decl, "init", 0) == "all":
+                            raise LinearTypeError(
+                                f"Uncomputation safety violation: local variable '{decl.name}' initialized in "
+                                f"superposition ('all') interacts with external variables and cannot be "
+                                f"automatically uncomputed (non-qfree)."
+                            )
+                    for lop in local_ops:
+                        if not is_qfree_op(lop):
+                            raise LinearTypeError(
+                                f"Uncomputation safety violation: non-qfree local operation '{lop}' interacts "
+                                f"with external variables and cannot be automatically uncomputed."
+                            )
+
+            # 5. Safe deallocation/recycling of safe local variables:
             # Since they are mathematically guaranteed to have returned to |0>,
             # we remove them from active_vars so they don't trigger liveness exceptions.
             # We also clean up local declarations completely so they do not leak globally.
@@ -322,14 +479,21 @@ class LinearTypeChecker:
         elif isinstance(node, Ifq):
             self._assert_active(node.cond.name)
 
-            # Validate body block contents recursively (no measurements, no classical)
+            # Validate body block contents recursively (no measurements, no classical, no non-unitary ops)
             def validate_ifq_body(nodes):
                 for sub_node in nodes:
                     if isinstance(sub_node, Measure):
                         raise LinearTypeError("Physical safety violation: Measurement is not allowed inside a quantum conditional block.")
                     if isinstance(sub_node, ClassicalVariable):
                         raise LinearTypeError("Physical safety violation: Classical variables cannot be declared inside a quantum conditional block.")
+                    if isinstance(sub_node, (QIntDiv, QIntMod)):
+                        raise LinearTypeError(
+                            f"Physical safety violation: Non-unitary operation {type(sub_node).__name__} "
+                            f"is not allowed inside a quantum conditional block."
+                        )
                     if isinstance(sub_node, Scope):
+                        validate_ifq_body(sub_node.body)
+                    if isinstance(sub_node, For):
                         validate_ifq_body(sub_node.body)
                     if isinstance(sub_node, Ifq):
                         validate_ifq_body(sub_node.then_body.body)
@@ -390,17 +554,23 @@ def optimize_list(nodes: List[ASTNode]) -> List[ASTNode]:
 
     for node in nodes:
         if isinstance(node, Scope):
-            node.body = optimize_list(node.body)
-            optimized_body.append(node)
+            optimized_body.append(type(node)(optimize_list(node.body)))
             continue
         elif isinstance(node, For):
-            node.body = optimize_list(node.body)
-            optimized_body.append(node)
+            cloned_for = object.__new__(type(node))
+            cloned_for.iterable = list(node.iterable)
+            cloned_for.body_callable = node.body_callable
+            cloned_for.body = optimize_list(node.body)
+            optimized_body.append(cloned_for)
             continue
         elif isinstance(node, Ifq):
-            node.then_body = Scope(optimize_list(node.then_body.body))
-            node.else_body = Scope(optimize_list(node.else_body.body))
-            optimized_body.append(node)
+            optimized_body.append(
+                Ifq(
+                    node.cond,
+                    type(node.then_body)(optimize_list(node.then_body.body)),
+                    type(node.else_body)(optimize_list(node.else_body.body)),
+                )
+            )
             continue
 
         if not optimized_body:

@@ -30,6 +30,8 @@ class TokenType:
     RPAREN = "RPAREN"
     LBRACKET = "LBRACKET"  # <
     RBRACKET = "RBRACKET"  # >
+    LSQUARE = "LSQUARE"    # [
+    RSQUARE = "RSQUARE"    # ]
     DOT = "DOT"
     COMMA = "COMMA"
     NEWLINE = "NEWLINE"
@@ -177,6 +179,14 @@ class Lexer:
                 continue
             elif char == ">":
                 self.tokens.append(Token(TokenType.RBRACKET, ">", line_num, i + 1))
+                i += 1
+                continue
+            elif char == "[":
+                self.tokens.append(Token(TokenType.LSQUARE, "[", line_num, i + 1))
+                i += 1
+                continue
+            elif char == "]":
+                self.tokens.append(Token(TokenType.RSQUARE, "]", line_num, i + 1))
                 i += 1
                 continue
             elif char == ".":

@@ -40,7 +40,7 @@ def compile_and_simulate(filepath: str):
 
         # 4. Gate Optimization
         print("⚡ Step 4: Gate Optimization...")
-        GateOptimizer().optimize(prog)
+        prog = GateOptimizer.optimize(prog)
 
         # 5. Simulation
         print("🚀 Step 5: Simulation Execution...")
@@ -68,9 +68,13 @@ def compile_and_simulate(filepath: str):
         sys.exit(1)
 
 
-if __name__ == "__main__":
+def main():
     if len(sys.argv) < 2:
         print("Usage: python3 compiler_cli.py [filepath.qute]")
         sys.exit(1)
 
     compile_and_simulate(sys.argv[1])
+
+
+if __name__ == "__main__":
+    main()

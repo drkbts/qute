@@ -1,0 +1,6 @@
+name = "qute_formal"
+version = "0.1.0"
+defaultTargets = ["Qute"]
+
+[[lean_lib]]
+name = "Qute"

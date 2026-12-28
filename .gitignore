@@ -140,3 +140,7 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Lean 4 / Lake
+.lake/
+

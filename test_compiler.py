@@ -225,52 +225,61 @@ class TestQute(unittest.TestCase):
 
     def test_uncompute_block(self):
         # 1. Statically test that a temporary variable inside Uncompute is deallocated and doesn't trigger liveness exception
+        x = Qbool(init=ALL)
         y = Qbool()
+        res_x = Cbool()
         res_y = Cbool()
 
         prog = Program([
+            x,
             y,
+            res_x,
             res_y,
             Uncompute([
-                t := Qbool(),  # Local temporary qbool
-                Hadamard(t),
+                t := Qbool(),  # Local temporary qbool (qfree compute-copy-uncompute)
+                CNOT(x, t),
                 CNOT(t, y)     # Pure logical Qbools, no indices!
             ]),
+            Measure(x, res_x),
             Measure(y, res_y)
         ])
 
-        # Verify it passes type check perfectly!
+        # Verify it passes static type check & uncomputation safety perfectly!
         LinearTypeChecker().check(prog)
 
-        # 2. Dynamically test that simulator runs Uncompute and perfectly returns temp to |0>
-        # We initialized t to |0>, did Hadamard(t), did CNOT on target, and then uncomputed Hadamard(t) to return t to |0>.
-        # Temp register 't' must perfectly return to state |0>!
-        sim = QuantumSimulator()
+        # 2. Dynamically verify simulator runs Uncompute and strictly returns temp to |0>
+        sim = QuantumSimulator(verify_uncompute=True)
         outcomes = sim.run(prog)
-        self.assertIn("res_y", outcomes)
+        self.assertEqual(outcomes["res_x"], outcomes["res_y"])
 
         # 3. Test that nested Uncompute blocks are supported statically and dynamically
+        src = Qbool(init=ALL)
         z = Qbool()
+        res_src = Cbool()
         res_z = Cbool()
         nested_prog = Program([
+            src,
             z,
+            res_src,
             res_z,
             Uncompute([
                 t1 := Qbool(),
-                Hadamard(t1),
+                CNOT(src, t1),
                 Uncompute([
                     t2 := Qbool(),
-                    Hadamard(t2),
+                    CNOT(src, t2),
                     CNOT(t2, t1)
                 ]),
                 CNOT(t1, z)
             ]),
+            Measure(src, res_src),
             Measure(z, res_z)
         ])
         LinearTypeChecker().check(nested_prog)
-        sim_nested = QuantumSimulator()
+        sim_nested = QuantumSimulator(verify_uncompute=True)
         nested_outcomes = sim_nested.run(nested_prog)
-        self.assertIn("res_z", nested_outcomes)
+        # t1 = src ^ src = 0, so z stays False while t1, t2 return cleanly to |0>
+        self.assertFalse(nested_outcomes["res_z"])
 
     def test_const_mutable_safety(self):
         # 1. Test that CNOT(x[0], x[0]) is rejected (conflict target and control)
@@ -411,14 +420,15 @@ class TestQute(unittest.TestCase):
             u_res := Cbool(),
             Uncompute([
                 temp_ctrl := Qbool(),
-                Hadamard(temp_ctrl),
+                XGate(temp_ctrl),
                 ifq(temp_ctrl, then_body=[XGate(u_tgt)])
             ]),
             Measure(u_tgt, u_res)
         ])
         LinearTypeChecker().check(prog_uncompute_ifq)
-        sim_uncompute = QuantumSimulator()
-        sim_uncompute.run(prog_uncompute_ifq)
+        sim_uncompute = QuantumSimulator(verify_uncompute=True)
+        out_uncompute = sim_uncompute.run(prog_uncompute_ifq)
+        self.assertTrue(out_uncompute["u_res"])
 
     def test_implicit_scopes(self):
         # 1. Test basic Scope syntax and representation
@@ -430,19 +440,22 @@ class TestQute(unittest.TestCase):
 
         # 2. Test Scope selective uncomputation: local variable uncomputed, external preserved!
         prog = Program([
+            x := Qbool(init=ALL),
             y := Qbool(),
+            res_x := Cbool(),
             res_y := Cbool(),
             scope([
-                t := Qbool(),      # Local
-                Hadamard(t),       # Local operation (gets inverted!)
+                t := Qbool(),      # Local qfree ancilla
+                CNOT(x, t),        # Local operation (gets inverted!)
                 CNOT(t, y)         # Crossing operation (not inverted!)
             ]),
+            Measure(x, res_x),
             Measure(y, res_y)
         ])
         LinearTypeChecker().check(prog)
-        sim = QuantumSimulator()
+        sim = QuantumSimulator(verify_uncompute=True)
         outcomes = sim.run(prog)
-        self.assertIn("res_y", outcomes)
+        self.assertEqual(outcomes["res_x"], outcomes["res_y"])
 
         # 3. Test direct allocation and auto-uncomputation inside ifq branches (no explicit Uncompute wrapper!)
         prog_ifq_scope = Program([
@@ -453,15 +466,16 @@ class TestQute(unittest.TestCase):
             Hadamard(ctrl),
             ifq(ctrl, then_body=[
                 temp := Qbool(),       # Allocated directly inside ifq branch!
-                Hadamard(temp),
+                XGate(temp),
                 CNOT(temp, target)     # Copies state, temp gets auto-uncomputed!
             ]),
             Measure(ctrl, res_c),
             Measure(target, res_t)
         ])
         LinearTypeChecker().check(prog_ifq_scope)
-        sim_ifq = QuantumSimulator()
-        sim_ifq.run(prog_ifq_scope)
+        sim_ifq = QuantumSimulator(verify_uncompute=True)
+        out_ifq = sim_ifq.run(prog_ifq_scope)
+        self.assertEqual(out_ifq["res_c"], out_ifq["res_t"])
 
     def test_variable_initializers(self):
         # 1. Test Qbool and Qint initialization to values
@@ -554,15 +568,16 @@ class TestQute(unittest.TestCase):
             Uncompute([
                 t := Qbool(),
                 forq(range(2), lambda _: [
-                    Hadamard(t) # H . H = I, perfectly uncomputes!
+                    XGate(t) # X . X = I, cleanly qfree and uncomputes!
                 ]),
                 CNOT(t, y)
             ]),
             Measure(y, res_y)
         ])
         LinearTypeChecker().check(prog_inv)
-        sim_inv = QuantumSimulator()
-        sim_inv.run(prog_inv)
+        sim_inv = QuantumSimulator(verify_uncompute=True)
+        out_inv = sim_inv.run(prog_inv)
+        self.assertFalse(out_inv["res_y"])
 
     def test_robustness_scoping_recycling_and_optimization(self):
         # 1. Sibling scope redeclarations (quantum and classical)
@@ -898,6 +913,301 @@ class TestQute(unittest.TestCase):
         with self.assertRaises(ValueError):
             _ = QInt[3](init=8)  # 2**3 = 8 is out of bounds
 
+    def test_masked_gate_access_modes(self):
+        # Disjoint mask bit inside ifq must be allowed
+        prog_ok = Program([
+            x := QInt[3]("x", init=1),
+            res := Cint("res"),
+            ifq(x[0], then_body=[XGate(x, mask=0b010)]),
+            Measure(x, res),
+        ])
+        LinearTypeChecker().check(prog_ok)
+        out = QuantumSimulator().run(prog_ok)
+        self.assertEqual(out["res"], 3)
+
+        # Overlapping mask bit with active control must be rejected
+        prog_conflict = Program([
+            x2 := QInt[3]("x2"),
+            res2 := Cint("res2"),
+            ifq(x2[0], then_body=[XGate(x2, mask=0b001)]),
+            Measure(x2, res2),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_conflict)
+        self.assertIn("conflicting modes", str(ctx.exception))
+
+    def test_ifq_validation_for_and_non_unitary(self):
+        # Measure hidden inside forq inside ifq must be rejected
+        prog_for_measure = Program([
+            ctrl := Qbool("ctrl"),
+            tgt := Qbool("tgt"),
+            c := Cbool("c"),
+            ifq(ctrl, then_body=[
+                forq(range(1), lambda _: [Measure(tgt, c)])
+            ]),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_for_measure)
+        self.assertIn("Measurement is not allowed", str(ctx.exception))
+
+        # Non-unitary QIntDiv / QIntMod inside ifq must be rejected
+        prog_ifq_div = Program([
+            ctrl2 := Qbool("ctrl2"),
+            x := QInt[3]("x"),
+            c_ctrl := Cbool("c_ctrl"),
+            c_x := Cint("c_x"),
+            ifq(ctrl2, then_body=[x // 2]),
+            Measure(ctrl2, c_ctrl),
+            Measure(x, c_x),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_ifq_div)
+        self.assertIn("Non-unitary operation QIntDiv", str(ctx.exception))
+
+        # Non-coprime QIntMul must be rejected statically by LinearTypeChecker
+        prog_non_coprime_check = Program([
+            x2 := QInt[3]("x2"),
+            res2 := Cint("res2"),
+            x2 * 2,
+            Measure(x2, res2),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_non_coprime_check)
+        self.assertIn("not invertible modulo 8", str(ctx.exception))
+
+    def test_uncomputation_initializers_recycling_and_verification(self):
+        from compiler import UncomputationError
+
+        # 1. Local variable with init=True / init=5 / init=ALL must uncompute cleanly back to |0>
+        prog_clean = Program([
+            y := Qbool("y"),
+            res_y := Cbool("res_y"),
+            scope([
+                t1 := Qbool("t1", init=True),
+                CNOT(t1, y),
+            ]),
+            scope([
+                t2 := QInt[3]("t2", init=5),
+                CNOT(t2[0], y),
+            ]),
+            scope([
+                t3 := Qbool("t3", init=ALL),
+            ]),
+            Measure(y, res_y),
+        ])
+        LinearTypeChecker().check(prog_clean)
+        sim_clean = QuantumSimulator(verify_uncompute=True)
+        out_clean = sim_clean.run(prog_clean)
+        # y flipped twice (by t1=|1> and t2[0]=|1>), so y == False
+        self.assertFalse(out_clean["res_y"])
+
+        # 2. Entangled temporary that fails to disentangle is rejected statically AND caught dynamically
+        prog_dirty = Program([
+            y2 := Qbool("y2"),
+            res_y2 := Cbool("res_y2"),
+            scope([
+                t := Qbool("t", init=ALL),
+                CNOT(t, y2),
+            ]),
+            Measure(y2, res_y2),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx_dirty:
+            LinearTypeChecker().check(prog_dirty)
+        self.assertIn("Uncomputation safety violation", str(ctx_dirty.exception))
+        # Defense-in-depth: bypassing type check still triggers runtime UncomputationError
+        with self.assertRaises(UncomputationError):
+            QuantumSimulator(verify_uncompute=True).run(prog_dirty)
+
+        # 3. Sequential ifq branches must recycle local qubits
+        prog_ifq_recycle = Program([
+            ctrl := Qbool("ctrl", init=True),
+            res_c := Cbool("res_c"),
+            ifq(ctrl, then_body=[
+                a := Qbool("a", init=True),
+            ]),
+            ifq(ctrl, then_body=[
+                b := Qbool("b", init=True),
+            ]),
+            Measure(ctrl, res_c),
+        ])
+        LinearTypeChecker().check(prog_ifq_recycle)
+        sim_recycle = QuantumSimulator(verify_uncompute=True)
+        out_recycle = sim_recycle.run(prog_ifq_recycle)
+        self.assertTrue(out_recycle["res_c"])
+        # ctrl (1) + recycled local qubit (1) == 2 physical qubits total
+        self.assertEqual(sim_recycle.num_qubits, 2)
+
+    def test_swap_crossing_and_ifq_inversion(self):
+        from passes import get_inverse, is_crossing_operation
+
+        # 1. SwapGate between local and external is crossing and statically rejected (mutates local in crossing op)
+        loc = Qbool("loc", init=True)
+        ext = Qbool("ext")
+        self.assertTrue(is_crossing_operation(SwapGate(loc, ext), {"loc"}))
+        prog_swap_cross = Program([
+            ext,
+            res_ext := Cbool("res_ext"),
+            scope([
+                loc,
+                SwapGate(loc, ext),
+            ]),
+            Measure(ext, res_ext),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx_swap:
+            LinearTypeChecker().check(prog_swap_cross)
+        self.assertIn("crossing operation mutates local variable", str(ctx_swap.exception))
+
+        # 2. get_inverse(Ifq) must invert non-self-inverse crossing operations in branches
+        ctrl = Qbool("ctrl", init=True)
+        x = QInt[3]("x", init=2)
+        c_ctrl = Cbool("c_ctrl")
+        c_x = Cint("c_x")
+        cond_add = ifq(ctrl, then_body=[x + 3])
+        prog_inv_ifq = Program([
+            ctrl,
+            x,
+            c_ctrl,
+            c_x,
+            cond_add,
+            get_inverse(cond_add),
+            Measure(ctrl, c_ctrl),
+            Measure(x, c_x),
+        ])
+        LinearTypeChecker().check(prog_inv_ifq)
+        out_inv = QuantumSimulator().run(prog_inv_ifq)
+        self.assertTrue(out_inv["c_ctrl"])
+        self.assertEqual(out_inv["c_x"], 2)
+
+    def test_static_hidden_uncomputation_rules(self):
+        # Rule 2 negative: mutating external qubit `x` that local `t` depended on must be rejected
+        prog_clobber = Program([
+            x := Qbool("x", init=ALL),
+            out := Qbool("out"),
+            rx := Cbool("rx"),
+            ro := Cbool("ro"),
+            scope([
+                t := Qbool("t"),
+                CNOT(x, t),
+                XGate(x),        # Clobbers local dependency x!
+                CNOT(t, out),
+            ]),
+            Measure(x, rx),
+            Measure(out, ro),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx:
+            LinearTypeChecker().check(prog_clobber)
+        self.assertIn("mutates external qubit(s) {x}", str(ctx.exception))
+
+        # Rule 2 positive: mutating a *disjoint* bit of the same register `x[1]` is allowed & cleanly uncomputes
+        prog_disjoint = Program([
+            xreg := QInt[2]("xreg", init=ALL),
+            out2 := Qbool("out2"),
+            rx2 := Cint("rx2"),
+            ro2 := Cbool("ro2"),
+            scope([
+                t2 := Qbool("t2"),
+                CNOT(xreg[0], t2),
+                XGate(xreg[1]),  # Disjoint bit xreg[1] does not clobber xreg[0]!
+                CNOT(t2, out2),
+            ]),
+            Measure(xreg, rx2),
+            Measure(out2, ro2),
+        ])
+        LinearTypeChecker().check(prog_disjoint)
+        QuantumSimulator(verify_uncompute=True).simulate_statevector(prog_disjoint)
+
+        # Rule 3 negative: non-qfree local gate (Hadamard) interacting with external target rejected
+        prog_non_qfree = Program([
+            target := Qbool("target"),
+            rt := Cbool("rt"),
+            scope([
+                t3 := Qbool("t3"),
+                Hadamard(t3),
+                ifq(t3, then_body=[XGate(target)]),
+            ]),
+            Measure(target, rt),
+        ])
+        with self.assertRaises(LinearTypeError) as ctx2:
+            LinearTypeChecker().check(prog_non_qfree)
+        self.assertIn("non-qfree local operation", str(ctx2.exception))
+
+        # Rule 3 positive: non-qfree *crossing* op controlled by a qfree local ancilla is allowed & clean!
+        prog_cross_non_qfree = Program([
+            src := Qbool("src", init=ALL),
+            tgt := Qbool("tgt"),
+            r_src := Cbool("r_src"),
+            r_tgt := Cbool("r_tgt"),
+            scope([
+                t4 := Qbool("t4"),
+                CNOT(src, t4),                       # qfree local
+                ifq(t4, then_body=[Hadamard(tgt)]),  # non-qfree crossing op reading t4 as const -> SAFE!
+            ]),
+            Measure(src, r_src),
+            Measure(tgt, r_tgt),
+        ])
+        LinearTypeChecker().check(prog_cross_non_qfree)
+        QuantumSimulator(verify_uncompute=True).simulate_statevector(prog_cross_non_qfree)
+
+    def test_optimizer_non_mutating_and_compiler_exports(self):
+        import compiler
+
+        # Every symbol in compiler.__all__ must actually be exported
+        for name in compiler.__all__:
+            self.assertTrue(hasattr(compiler, name), f"Missing export in compiler.py: {name}")
+
+        # GateOptimizer.optimize must not mutate the original program's nested scopes
+        inner = scope([
+            t := Qbool("t"),
+            Hadamard(t),
+            Hadamard(t),
+        ])
+        prog = Program([inner])
+        opt = GateOptimizer.optimize(prog)
+        self.assertEqual(len(inner.body), 3)
+        self.assertEqual(len(opt.body[0].body), 1)
+
+    def test_visualizer_causal_order_else_and_masks(self):
+        from compiler import CircuitVisualizer, QuteCompiler
+
+        # 1. Bell state example: target's [X] must appear strictly before its [M]
+        compiled = QuteCompiler().compile("examples/bell_state.qute")
+        ascii_art = compiled.draw()
+        target_line = [line for line in ascii_art.splitlines() if line.startswith("target")][0]
+        self.assertIn("[X]", target_line)
+        self.assertIn("[M]", target_line)
+        self.assertLess(target_line.index("[X]"), target_line.index("[M]"))
+
+        # 2. ifq with else_body renders both ● and ○ controls
+        prog_else = Program([
+            ctrl := Qbool("ctrl"),
+            tgt := Qbool("tgt"),
+            c1 := Cbool("c1"),
+            c2 := Cbool("c2"),
+            ifq(ctrl, then_body=[XGate(tgt)], else_body=[Hadamard(tgt)]),
+            Measure(ctrl, c1),
+            Measure(tgt, c2),
+        ])
+        else_ascii = CircuitVisualizer.draw(prog_else)
+        else_mermaid = CircuitVisualizer.to_mermaid(prog_else)
+        self.assertIn("●", else_ascii)
+        self.assertIn("○", else_ascii)
+        self.assertIn("[H]", else_ascii)
+        self.assertIn('(("○")):::ctrl', else_mermaid)
+
+        # 3. Masked gate only renders on the selected bit wire, and arithmetic renders cleanly
+        prog_mask = Program([
+            x := QInt[3]("x"),
+            res := Cint("res"),
+            Hadamard(x, mask=0b010),
+            x + 3,
+            Measure(x, res),
+        ])
+        mask_ascii = CircuitVisualizer.draw(prog_mask)
+        lines = {line.split(":")[0].strip(): line for line in mask_ascii.splitlines() if ":" in line}
+        self.assertNotIn("[H]", lines["x[0]"])
+        self.assertIn("[H]", lines["x[1]"])
+        self.assertNotIn("[H]", lines["x[2]"])
+        self.assertIn("[+3]", lines["x[0]"])
 
 
 if __name__ == "__main__":
